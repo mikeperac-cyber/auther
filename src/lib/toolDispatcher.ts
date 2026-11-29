@@ -23,6 +23,7 @@ import {
 import { isValidPinColor } from './pinPresets';
 import type { CompletedCursorTargetAction } from './pinAutoUnpin';
 import { invokeTauri, isTauriRuntime } from './runtimeBridge';
+import { snapToolArgs } from './uiaSnap';
 import { createOrSendGmail, listRecentGmailMessages } from './gmailAuth';
 
 export const OPENAI_TOOLS_SCHEMA: Array<Record<string, unknown>> = [
@@ -377,6 +378,8 @@ export interface ToolExecutionContext {
   safetyMode: SafetyMode;
   requestApproval: ApprovalRequestFn;
   onDrawElements: (elements: DrawElement[]) => void;
+  /** Latest captured controls, used to snap model points onto real UI. */
+  uiaElements?: import('../types').UiaElementSummary[];
   onManageNotepad: (args: {
     action: 'open' | 'update' | 'append' | 'close';
     notepad_id?: string;
@@ -482,6 +485,11 @@ export async function dispatchToolCall(
     args = JSON.parse(argsJson || '{}') as Record<string, unknown>;
   } catch {
     return { ok: false, summary: `Malformed JSON arguments for ${toolName}` };
+  }
+  const snapped = snapToolArgs(toolName, args, ctx.uiaElements ?? []);
+  if (snapped !== args) {
+    args = snapped;
+    effectiveArgsJson = JSON.stringify(args);
   }
 
   if (ctx.safetyMode === 'tutor_only' && OS_MUTATING_TOOLS.has(toolName)) {

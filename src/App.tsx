@@ -1523,6 +1523,7 @@ export default function App() {
                   safetyMode,
                   requestApproval,
                   onDrawElements: handleDrawElements,
+                  uiaElements: uiaRef.current,
                   onManageNotepad: (npArgs) => {
                     const nid = handleManageNotepad(npArgs);
                     openedNotepadId = nid;
@@ -1920,6 +1921,7 @@ export default function App() {
               safetyMode,
               requestApproval,
               onDrawElements: handleDrawElements,
+              uiaElements: uiaRef.current,
               onManageNotepad: handleManageNotepad,
               onTargetFlash: (pt, btn) => {
                 cursorPosRef.current = pt;
@@ -2139,6 +2141,7 @@ export default function App() {
                 safetyMode,
                 requestApproval,
                 onDrawElements: handleDrawElements,
+                uiaElements: uiaRef.current,
                 onManageNotepad: handleManageNotepad,
                 onPinCursor: (target, options) => {
                   if (!target) {
@@ -2386,6 +2389,7 @@ export default function App() {
           safetyMode,
           requestApproval,
           onDrawElements: handleDrawElements,
+          uiaElements: uiaRef.current,
           onManageNotepad: handleManageNotepad,
           onTargetActionCompleted: handleAutoUnpinForAction,
           onTargetFlash: (flashPt, btn) => {
@@ -2514,6 +2518,7 @@ export default function App() {
           safetyMode,
           requestApproval,
           onDrawElements: handleDrawElements,
+          uiaElements: uiaRef.current,
           onManageNotepad: handleManageNotepad,
           onTargetActionCompleted: handleAutoUnpinForAction,
           onTargetFlash: (flashPt, btn) => {
@@ -2575,6 +2580,7 @@ export default function App() {
           safetyMode,
           requestApproval,
           onDrawElements: handleDrawElements,
+          uiaElements: uiaRef.current,
           onManageNotepad: handleManageNotepad,
           onTargetActionCompleted: handleAutoUnpinForAction,
           onTargetFlash: () => {},
