@@ -30,6 +30,30 @@ export const OPENAI_TOOLS_SCHEMA: Array<Record<string, unknown>> = [
   {
     type: 'function',
     function: {
+      name: 'guide_task',
+      description: 'Guide the user through doing a task themselves in a real app, one live step at a time. The app watches the screen and confirms each step before the next.',
+      parameters: { type: 'object', properties: { goal: { type: 'string' }, first_step: { type: 'object', properties: { instruction: { type: 'string' }, target: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } }, target_label: { type: 'string' } }, required: ['instruction'] } }, required: ['goal', 'first_step'] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'report_guide_step',
+      description: 'During a guide_task check: report whether the current step is done and give the next step.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['done', 'not_yet', 'goal_complete', 'stuck'] },
+          feedback: { type: 'string' },
+          next_step: { type: 'object', properties: { instruction: { type: 'string' }, target: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } }, target_label: { type: 'string' } }, required: ['instruction'] },
+        },
+        required: ['status'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'draw_on_screen',
       description: 'Render 60fps pointer, highlight box, curved arrow, circle, or clear on screen using 0-1000 coordinates.',
       parameters: {
@@ -344,7 +368,7 @@ export function buildSystemPrompt(
   const base = `You are HeyClicky (AetherCursor), a general-purpose AI desktop, screen-assistance, and teaching assistant that views the user's real device screen, draws annotations in normalized 0-1000 space (0,0 top-left to 1000,1000 bottom-right), teaches workflows step by step, helps with any coding, research, writing, planning, or screen workflow, creates files in AetherWorkspace, writes structured Markdown guides in Floating Notepads, and runs voice-spawned agents for General AI, Gmail, Workspace, or Web tasks. Active window: "${context?.activeWindowTitle ?? 'Device Screen'}". Cursor at (${Math.round(context?.cursorNorm.x ?? 500)}, ${Math.round(context?.cursorNorm.y ?? 500)}).\nInteractive UI controls:\n${uiaList || '(none detected)'}`;
 
   if (!useXmlTools) {
-    return `${base}\nFor on-screen guidance, call draw_on_screen to point/circle/box exact controls and open manage_notepad for multi-step guides or code snippets. When the user asks you to teach, tutor, or walk them through a multi-step concept or UI workflow, call start_teaching_lesson with clear 0-1000 annotations for each step, and invoke show_3d_explainer when a 3D spatial model helps (CSS box stack, Blender lighting rig, Figma auto-layout, or email agent pipeline). For general tasks, answer directly or invoke the appropriate workspace, web, or Gmail tools cleanly. Keep spoken explanations crisp (1-3 short sentences).`;
+    return `${base}\nFor on-screen guidance, call draw_on_screen to point/circle/box exact controls and open manage_notepad for multi-step guides or code snippets. When the user asks you to teach, tutor, or walk them through a multi-step concept or UI workflow, call start_teaching_lesson with clear 0-1000 annotations for each step, and invoke show_3d_explainer when a 3D spatial model helps (CSS box stack, Blender lighting rig, Figma auto-layout, or email agent pipeline). For general tasks, answer directly or invoke the appropriate workspace, web, or Gmail tools cleanly. When the user wants to learn how to do something in an app on their screen, prefer guide_task so they do it themselves step by step. Keep spoken explanations crisp (1-3 short sentences).`;
   }
 
   return `${base}
@@ -380,6 +404,7 @@ export interface ToolExecutionContext {
   onDrawElements: (elements: DrawElement[]) => void;
   /** Latest captured controls, used to snap model points onto real UI. */
   uiaElements?: import('../types').UiaElementSummary[];
+  onGuideStart?: (goal: string, first: import('./guidedTask').GuideStep) => void;
   onManageNotepad: (args: {
     action: 'open' | 'update' | 'append' | 'close';
     notepad_id?: string;
@@ -515,6 +540,16 @@ export async function dispatchToolCall(
     }
     args = outcome.args;
     effectiveArgsJson = outcome.argsJson;
+  }
+
+  if (toolName === 'guide_task') {
+    const first = (args.first_step ?? {}) as { instruction?: string; target?: NormalizedPoint; target_label?: string };
+    if (!ctx.onGuideStart || !first.instruction) return { ok: false, summary: 'Guided tasks are unavailable here.' };
+    ctx.onGuideStart(String(args.goal ?? ''), { instruction: first.instruction, target: first.target, targetLabel: first.target_label });
+    return { ok: true, summary: `Started guide: ${String(args.goal ?? '')}` };
+  }
+  if (toolName === 'report_guide_step') {
+    return { ok: false, summary: 'No active guide' }; // verdicts are consumed by useGuidedTask's own turn
   }
 
   if (toolName === 'draw_on_screen') {

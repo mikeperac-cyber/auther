@@ -3,6 +3,7 @@
 mod audio;
 mod capture;
 mod coder_tools;
+mod foreground;
 mod llm_router;
 mod os_control;
 mod overlay;
@@ -131,6 +132,11 @@ fn set_escape_hotkey(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_foreground_signature() -> foreground::ForegroundSignature {
+    foreground::get_foreground_signature()
+}
+
+#[tauri::command]
 fn cancel_chat_turn(turn_id: String) -> Result<(), String> {
     llm_router::cancel_turn(turn_id);
     Ok(())
@@ -243,6 +249,7 @@ fn main() {
             capture_screen_and_uia,
             stream_chat_turn,
             cancel_chat_turn,
+            get_foreground_signature,
             set_escape_hotkey,
             save_secret,
             execute_tool_call,

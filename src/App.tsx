@@ -24,6 +24,8 @@ import {
 } from './lib/runtimeBridge';
 import { syncProfilesToNative } from './lib/nativeChat';
 import { shouldCaptureEscape } from './lib/escapeScope';
+import { useGuidedTask } from './lib/useGuidedTask';
+import { isGuideAdvanceUtterance } from './lib/guidedTask';
 import {
   OPENAI_TOOLS_SCHEMA,
   buildSystemPrompt,
@@ -443,17 +445,6 @@ export default function App() {
       .then((saved) => localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(saved)))
       .catch((err) => setAssistantReply(`Saving provider failed: ${String(err)}`));
   };
-
-  const escapeWanted = shouldCaptureEscape({
-    captionMode: voiceCaption?.mode ?? null,
-    listening,
-    thinking,
-    guideActive: false,
-    drawingCount: annotations.length,
-  });
-  useEffect(() => {
-    if (isTauri) void invokeTauri('set_escape_hotkey', { enabled: escapeWanted }).catch(() => {});
-  }, [isTauri, escapeWanted]);
 
   const registerInteractiveBounds = useCallback((id: string, rect: PixelRect | null) => {
     if (rect) {
@@ -1524,6 +1515,7 @@ export default function App() {
                   requestApproval,
                   onDrawElements: handleDrawElements,
                   uiaElements: uiaRef.current,
+                  onGuideStart: guide.start,
                   onManageNotepad: (npArgs) => {
                     const nid = handleManageNotepad(npArgs);
                     openedNotepadId = nid;
@@ -1922,6 +1914,7 @@ export default function App() {
               requestApproval,
               onDrawElements: handleDrawElements,
               uiaElements: uiaRef.current,
+              onGuideStart: guide.start,
               onManageNotepad: handleManageNotepad,
               onTargetFlash: (pt, btn) => {
                 cursorPosRef.current = pt;
@@ -2012,11 +2005,32 @@ export default function App() {
     ]
   );
 
+  const guide = useGuidedTask({
+    profile: activeProfile,
+    getUia: () => uiaRef.current,
+    draw: handleDrawElements,
+    speak: (text) => void speakText(text, audioConfig),
+  });
+  const escapeWanted = shouldCaptureEscape({
+    captionMode: voiceCaption?.mode ?? null,
+    listening,
+    thinking,
+    guideActive: guide.active,
+    drawingCount: annotations.length,
+  });
+  useEffect(() => {
+    if (isTauri) void invokeTauri('set_escape_hotkey', { enabled: escapeWanted }).catch(() => {});
+  }, [isTauri, escapeWanted]);
+
   const runAgentTurn = useCallback(
     async (
       userPrompt: string,
       options?: { overrideScreenshotBase64?: string | null }
     ) => {
+      if (guide.isActive()) {
+        if (/^\s*(stop|cancel|quit|never ?mind)\b/i.test(userPrompt)) return guide.abandon();
+        if (isGuideAdvanceUtterance(userPrompt)) return guide.userDone();
+      }
       const trimmed = userPrompt.trim();
       if (!trimmed) return;
 
@@ -2142,6 +2156,7 @@ export default function App() {
                 requestApproval,
                 onDrawElements: handleDrawElements,
                 uiaElements: uiaRef.current,
+                onGuideStart: guide.start,
                 onManageNotepad: handleManageNotepad,
                 onPinCursor: (target, options) => {
                   if (!target) {
@@ -2390,6 +2405,7 @@ export default function App() {
           requestApproval,
           onDrawElements: handleDrawElements,
           uiaElements: uiaRef.current,
+          onGuideStart: guide.start,
           onManageNotepad: handleManageNotepad,
           onTargetActionCompleted: handleAutoUnpinForAction,
           onTargetFlash: (flashPt, btn) => {
@@ -2519,6 +2535,7 @@ export default function App() {
           requestApproval,
           onDrawElements: handleDrawElements,
           uiaElements: uiaRef.current,
+          onGuideStart: guide.start,
           onManageNotepad: handleManageNotepad,
           onTargetActionCompleted: handleAutoUnpinForAction,
           onTargetFlash: (flashPt, btn) => {
@@ -2581,6 +2598,7 @@ export default function App() {
           requestApproval,
           onDrawElements: handleDrawElements,
           uiaElements: uiaRef.current,
+          onGuideStart: guide.start,
           onManageNotepad: handleManageNotepad,
           onTargetActionCompleted: handleAutoUnpinForAction,
           onTargetFlash: () => {},
@@ -2628,6 +2646,7 @@ export default function App() {
   );
 
   const handleInterrupt = useCallback(() => {
+    guide.abandon();
     if (pinPicking) {
       setPinPicking(false);
       return;
