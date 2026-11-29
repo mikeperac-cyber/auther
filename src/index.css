@@ -1,0 +1,62 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+
+  html[data-tauri="true"],
+  html[data-tauri="true"] body {
+    background: transparent !important;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for dark HUD and light paper notepads */
+.scrollbar-hud::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scrollbar-hud::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+.scrollbar-notepad::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scrollbar-notepad::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+  border-radius: 9999px;
+}
+
+.notepad-graph-paper {
+  background-color: #faf5f0;
+  background-image:
+    linear-gradient(to right, rgba(214, 198, 190, 0.36) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(214, 198, 190, 0.36) 1px, transparent 1px);
+  background-size: 20px 20px;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AetherCursor",
+  "description": "Ultra-lightweight AI desktop overlay, precision cursor, floating glassmorphic notepads, and universal OpenAI-compatible provider hub.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

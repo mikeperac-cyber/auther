@@ -1,0 +1,51 @@
+[package]
+name = "aethercursor"
+version = "0.1.0"
+description = "Ultra-lightweight AI desktop overlay, precision cursor, floating notepads, and universal OpenAI-compatible provider hub."
+authors = ["AetherCursor"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.40", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "stream", "multipart", "rustls-tls"] }
+futures-util = "0.3"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+xcap = "0.0.14"
+keyring = "3.6"
+dirs = "5.0"
+urlencoding = "2.1"
+scraper = "0.20"
+cpal = "0.15"
+hound = "3.5"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+uuid = { version = "1.10", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+uiautomation = "0.16"
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Media_SpeechSynthesis",
+  "Storage_Streams",
+  "Foundation",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,497 @@
+import type { AudioConfig } from '../types';
+
+let currentAudioCtx: AudioContext | null = null;
+let currentAudioElement: HTMLAudioElement | null = null;
+let currentSpeechCleanup: (() => void) | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (!currentAudioCtx) {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (Ctor) {
+      currentAudioCtx = new Ctor();
+    }
+  }
+  if (currentAudioCtx && currentAudioCtx.state === 'suspended') {
+    void currentAudioCtx.resume();
+  }
+  return currentAudioCtx;
+}
+
+function playToneSequence(
+  tones: Array<{ freq: number; start: number; dur: number; peak?: number; type?: OscillatorType }>
+): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const t of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = t.type ?? 'sine';
+      osc.frequency.setValueAtTime(t.freq, now + t.start);
+      gain.gain.setValueAtTime(0.001, now + t.start);
+      gain.gain.exponentialRampToValueAtTime(t.peak ?? 0.075, now + t.start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + t.start + t.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + t.start);
+      osc.stop(now + t.start + t.dur + 0.02);
+    }
+  } catch {
+    // Audio playback blocked or unavailable in headless env
+  }
+}
+
+/**
+ * Crisp two-tone WebAudio activation chime played immediately on Alt+Space wake.
+ */
+export function playActivationChime(): void {
+  playToneSequence([
+    { freq: 587.33, start: 0, dur: 0.09, peak: 0.08 },
+    { freq: 880.0, start: 0.065, dur: 0.14, peak: 0.08 },
+  ]);
+}
+
+/**
+ * Tactile shutter-click chime played when hold-to-talk grabs an instant screen snapshot.
+ */
+export function playCaptureShutterChime(): void {
+  playToneSequence([
+    { freq: 1046.5, start: 0, dur: 0.045, peak: 0.06, type: 'triangle' },
+    { freq: 1318.5, start: 0.035, dur: 0.06, peak: 0.045, type: 'sine' },
+  ]);
+}
+
+/**
+ * Subtle warm confirmation ping played when voice dictation inserts text into an input.
+ */
+export function playDictationChime(): void {
+  playToneSequence([
+    { freq: 659.25, start: 0, dur: 0.07, peak: 0.06 },
+    { freq: 987.77, start: 0.055, dur: 0.11, peak: 0.065 },
+  ]);
+}
+
+export function stopAllSpeech(): void {
+  if (currentSpeechCleanup) {
+    const fn = currentSpeechCleanup;
+    currentSpeechCleanup = null;
+    fn();
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+  if (currentAudioElement) {
+    currentAudioElement.pause();
+    currentAudioElement.src = '';
+    currentAudioElement = null;
+  }
+}
+
+export interface SpeakTextCallbacks {
+  onStart?: () => void;
+  onEnd?: () => void;
+}
+
+function playAudioBlob(
+  blob: Blob,
+  callbacks?: SpeakTextCallbacks
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    currentAudioElement = audio;
+    let settled = false;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      if (currentAudioElement === audio) {
+        currentAudioElement = null;
+      }
+      callbacks?.onEnd?.();
+      resolve(ok);
+    };
+
+    currentSpeechCleanup = () => {
+      if (!settled) {
+        settled = true;
+        URL.revokeObjectURL(url);
+        callbacks?.onEnd?.();
+        resolve(true);
+      }
+    };
+
+    audio.onplay = () => {
+      callbacks?.onStart?.();
+    };
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
+
+    audio
+      .play()
+      .then(() => {
+        callbacks?.onStart?.();
+      })
+      .catch(() => {
+        finish(false);
+      });
+  });
+}
+
+export async function speakText(
+  text: string,
+  config: AudioConfig,
+  callbacks?: SpeakTextCallbacks
+): Promise<void> {
+  const clean = text.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim();
+  if (!clean) {
+    callbacks?.onEnd?.();
+    return;
+  }
+  stopAllSpeech();
+
+  if (config.ttsMode === 'gemini') {
+    try {
+      const resp = await fetch('/api/gemini/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: clean.slice(0, 1200),
+          voice: config.geminiVoice || 'Kore',
+        }),
+      });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        const played = await playAudioBlob(blob, callbacks);
+        if (played) return;
+      }
+    } catch {
+      // Fallback cleanly to Web Speech API
+    }
+  }
+
+  if (config.ttsMode === 'openai_compat' && config.ttsBaseUrl.trim()) {
+    try {
+      const resp = await fetch('/api/audio/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: config.ttsBaseUrl.trim(),
+          apiKey: config.ttsApiKey,
+          model: config.ttsModel || 'tts-1',
+          voice: config.ttsVoice || 'alloy',
+          input: clean.slice(0, 1200),
+        }),
+      });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        const played = await playAudioBlob(blob, callbacks);
+        if (played) return;
+      }
+    } catch {
+      // Fallback cleanly to Web Speech API
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    await new Promise<void>((resolve) => {
+      const utter = new SpeechSynthesisUtterance(clean.slice(0, 1000));
+      utter.rate = 1.05;
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(safetyTimer);
+        currentSpeechCleanup = null;
+        callbacks?.onEnd?.();
+        resolve();
+      };
+      const safetyTimer = window.setTimeout(done, Math.max(4000, clean.length * 75));
+      currentSpeechCleanup = done;
+      utter.onstart = () => callbacks?.onStart?.();
+      utter.onend = done;
+      utter.onerror = done;
+      callbacks?.onStart?.();
+      window.speechSynthesis.speak(utter);
+    });
+    return;
+  }
+
+  callbacks?.onEnd?.();
+}
+
+export interface VadCaptureHandle {
+  stop: (opts?: { discard?: boolean }) => void;
+  finish: () => void;
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Starts microphone monitoring with RMS energy VAD end-of-speech detection
+ * (or manual hold-to-talk mode) plus Web Speech interim captions, Gemini STT,
+ * or OpenAI-compatible Whisper upload.
+ */
+export async function startVoiceCapture(options: {
+  audioConfig: AudioConfig;
+  manualHoldMode?: boolean;
+  onLevel: (level: number) => void;
+  onTranscript: (text: string, isFinal: boolean) => void;
+  onError: (message: string) => void;
+  onDone: () => void;
+}): Promise<VadCaptureHandle> {
+  const {
+    audioConfig,
+    manualHoldMode = false,
+    onLevel,
+    onTranscript,
+    onError,
+    onDone,
+  } = options;
+
+  let stopped = false;
+  let discarded = false;
+  let doneNotified = false;
+  let stream: MediaStream | null = null;
+  let rafId = 0;
+  let recorder: MediaRecorder | null = null;
+  const chunks: Blob[] = [];
+  let latestWebSpeechText = '';
+
+  const usesBackendStt =
+    audioConfig.sttMode === 'gemini' ||
+    (audioConfig.sttMode === 'openai_compat' && Boolean(audioConfig.sttBaseUrl.trim()));
+
+  type SpeechRecCtor = new () => {
+    continuous: boolean;
+    interimResults: boolean;
+    lang: string;
+    onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+    onerror: ((ev: { error: string }) => void) | null;
+    onend: (() => void) | null;
+    start: () => void;
+    stop: () => void;
+  };
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecCtor;
+    webkitSpeechRecognition?: SpeechRecCtor;
+  };
+  const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+  let recognition: InstanceType<SpeechRecCtor> | null = null;
+
+  const notifyDone = () => {
+    if (doneNotified) return;
+    doneNotified = true;
+    onDone();
+  };
+
+  const cleanup = (opts?: { discard?: boolean }) => {
+    if (stopped) return;
+    stopped = true;
+    discarded = Boolean(opts?.discard);
+    cancelAnimationFrame(rafId);
+
+    if (recognition) {
+      try {
+        recognition.onresult = null;
+        recognition.onend = null;
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+    }
+
+    const recorderActive = Boolean(recorder && recorder.state !== 'inactive');
+    if (recorder && recorderActive) {
+      try {
+        recorder.stop();
+      } catch {
+        if (stream) {
+          stream.getTracks().forEach((t) => t.stop());
+        }
+        onLevel(0);
+        notifyDone();
+      }
+      onLevel(0);
+      return;
+    }
+
+    if (!discarded && !usesBackendStt && latestWebSpeechText.trim()) {
+      onTranscript(latestWebSpeechText.trim(), true);
+    }
+
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+    }
+    onLevel(0);
+    notifyDone();
+  };
+
+  try {
+    if (navigator.mediaDevices?.getUserMedia) {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = getAudioContext();
+      if (ctx) {
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+
+        let hadSpeech = false;
+        let silenceStart = 0;
+
+        const tick = () => {
+          if (stopped) return;
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          const avg = sum / data.length / 255;
+          onLevel(Math.min(1, avg * 2.5));
+
+          if (!manualHoldMode) {
+            if (avg > 0.08) {
+              hadSpeech = true;
+              silenceStart = 0;
+            } else if (hadSpeech) {
+              if (!silenceStart) silenceStart = performance.now();
+              if (performance.now() - silenceStart > 1400) {
+                cleanup();
+                return;
+              }
+            }
+          }
+          rafId = requestAnimationFrame(tick);
+        };
+        rafId = requestAnimationFrame(tick);
+      }
+
+      if (usesBackendStt && typeof MediaRecorder !== 'undefined') {
+        recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = async () => {
+          if (stream) {
+            stream.getTracks().forEach((t) => t.stop());
+          }
+          try {
+            if (!discarded && chunks.length > 0) {
+              const blob = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
+              if (blob.size >= 400) {
+                const audioBase64 = await blobToBase64(blob);
+                if (audioConfig.sttMode === 'gemini') {
+                  const resp = await fetch('/api/gemini/transcribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      audioBase64,
+                      mimeType: blob.type || 'audio/webm',
+                    }),
+                  });
+                  if (resp.ok) {
+                    const json = (await resp.json()) as { text?: string };
+                    if (json.text?.trim()) {
+                      onTranscript(json.text.trim(), true);
+                      return;
+                    }
+                  }
+                } else if (audioConfig.sttMode === 'openai_compat' && audioConfig.sttBaseUrl.trim()) {
+                  const resp = await fetch('/api/audio/transcriptions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      baseUrl: audioConfig.sttBaseUrl.trim(),
+                      apiKey: audioConfig.sttApiKey,
+                      model: audioConfig.sttModel || 'whisper-1',
+                      audioBase64,
+                      mimeType: blob.type,
+                    }),
+                  });
+                  if (resp.ok) {
+                    const json = (await resp.json()) as { text?: string };
+                    if (json.text?.trim()) {
+                      onTranscript(json.text.trim(), true);
+                      return;
+                    }
+                  }
+                }
+              }
+            }
+
+            if (!discarded && latestWebSpeechText.trim()) {
+              onTranscript(latestWebSpeechText.trim(), true);
+            }
+          } catch (e) {
+            if (!discarded && latestWebSpeechText.trim()) {
+              onTranscript(latestWebSpeechText.trim(), true);
+            } else {
+              onError(e instanceof Error ? e.message : 'Transcription failed');
+            }
+          } finally {
+            notifyDone();
+          }
+        };
+        recorder.start(250);
+      }
+    }
+
+    if (SpeechRec && (audioConfig.sttMode === 'native' || usesBackendStt)) {
+      recognition = new SpeechRec();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+      recognition.onresult = (ev) => {
+        let combined = '';
+        let final = false;
+        for (let i = 0; i < ev.results.length; i++) {
+          combined += ev.results[i][0].transcript;
+          if (ev.results[i].isFinal) final = true;
+        }
+        const trimmed = combined.trim();
+        if (trimmed) {
+          latestWebSpeechText = trimmed;
+          // In backend STT or hold mode, keep WebSpeech streaming as interim cursor captions
+          // so backend STT or keyup finalizes cleanly without double-submitting.
+          const emitFinal = !usesBackendStt && !manualHoldMode && final;
+          onTranscript(trimmed, emitFinal);
+        }
+      };
+      recognition.onerror = (ev) => {
+        if (!usesBackendStt && ev.error !== 'aborted' && ev.error !== 'no-speech') {
+          onError(`Speech recognition error: ${ev.error}`);
+        }
+      };
+      recognition.onend = () => {
+        if (!manualHoldMode && !usesBackendStt) {
+          cleanup();
+        }
+      };
+      recognition.start();
+    } else if (!stream) {
+      onError('Microphone access unavailable; type your command directly.');
+      cleanup({ discard: true });
+    }
+  } catch (err) {
+    onError(err instanceof Error ? err.message : 'Microphone permission denied');
+    cleanup({ discard: true });
+  }
+
+  return {
+    stop: (opts) => cleanup(opts),
+    finish: () => cleanup({ discard: false }),
+  };
+}
