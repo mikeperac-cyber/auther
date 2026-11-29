@@ -15,7 +15,8 @@ pub struct OverlayHitState {
 
 pub fn reproject_rects(window: &tauri::WebviewWindow, state: &OverlayHitState) {
     let scale = window.scale_factor().unwrap_or(1.0);
-    let origin = window.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+    // Client-area origin: a maximized window's outer rect includes an invisible -8px frame.
+    let origin = window.inner_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
     let css = state.css_rects.lock().map(|r| r.clone()).unwrap_or_default();
     if let Ok(mut g) = state.interactive_rects.lock() {
         *g = css.iter().map(|r| to_physical(r, scale, origin)).collect();
@@ -36,6 +37,7 @@ pub fn to_physical(r: &PixelRect, scale: f64, origin: (i32, i32)) -> PixelRect {
 pub fn follow_cursor_monitor(app: &AppHandle, state: &OverlayHitState) {
     let Some(rect) = crate::capture::monitor_under_cursor() else { return };
     if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.unmaximize(); // maximized windows ignore set_position
         let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
         let _ = w.set_size(tauri::PhysicalSize::new(rect.2, rect.3));
         reproject_rects(&w, state);
