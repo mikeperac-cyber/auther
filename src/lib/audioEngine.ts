@@ -390,6 +390,9 @@ export async function startVoiceCapture(options: {
 
         let hadSpeech = false;
         let silenceStart = 0;
+        const startedAt = performance.now();
+        let floor = 0; // ambient level, so quiet mics and noisy rooms both trigger
+        let floorN = 0;
 
         const tick = () => {
           if (stopped) return;
@@ -399,8 +402,22 @@ export async function startVoiceCapture(options: {
           const avg = sum / data.length / 255;
           onLevel(Math.min(1, avg * 2.5));
 
-          if (!manualHoldMode) {
-            if (avg > 0.08) {
+          const elapsed = performance.now() - startedAt;
+          if (elapsed < 400) {
+            floor = (floor * floorN + avg) / ++floorN;
+          }
+          if (!manualHoldMode && elapsed > 8000 && !hadSpeech) {
+            onError("I didn't hear anything — check your microphone in Windows Settings → Privacy → Microphone.");
+            cleanup({ discard: true });
+            return;
+          }
+          if (!manualHoldMode && elapsed > 30000) {
+            cleanup();
+            return;
+          }
+          if (!manualHoldMode && elapsed >= 400) {
+            const threshold = Math.max(0.03, floor * 2 + 0.02);
+            if (avg > threshold) {
               hadSpeech = true;
               silenceStart = 0;
             } else if (hadSpeech) {
