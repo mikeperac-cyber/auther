@@ -84,6 +84,46 @@ pub async fn speak_tts(
         return Ok(None);
     }
 
+    // Default voice: Gemini TTS when a Gemini key exists; otherwise None so the WebView speaks.
+    if audio_config.tts_mode != "openai_compat" {
+        let Some(key) = api_key.filter(|k| !k.trim().is_empty()) else { return Ok(None) };
+        let body = serde_json::json!({
+            "contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}}}
+        });
+        let resp = reqwest::Client::new()
+            .post("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent")
+            .header("x-goog-api-key", key.trim())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("TTS request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("TTS HTTP {}", resp.status()));
+        }
+        let json: serde_json::Value = resp.json().await.map_err(|e| format!("TTS parse failed: {e}"))?;
+        let part = &json["candidates"][0]["content"]["parts"][0]["inlineData"];
+        let data = part["data"].as_str().ok_or("TTS returned no audio")?;
+        if part["mimeType"].as_str().unwrap_or("").contains("wav") {
+            return Ok(Some(data.to_string()));
+        }
+        // Raw 24 kHz mono PCM16: wrap in a WAV header.
+        let pcm = BASE64.decode(data).map_err(|e| format!("TTS audio decode failed: {e}"))?;
+        let mut wav = Vec::with_capacity(44 + pcm.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32, 0x0001_0001, 24000, 48000, 0x0010_0002, 0] {
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        wav.truncate(36);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&pcm);
+        return Ok(Some(BASE64.encode(wav)));
+    }
+
     if audio_config.tts_mode == "openai_compat" && !audio_config.tts_base_url.trim().is_empty() {
         let url = format!(
             "{}/audio/speech",

@@ -2728,6 +2728,7 @@ export default function App() {
 
     const handle = await startVoiceCapture({
       audioConfig,
+      onProcessing: () => showLiveCaption({ mode: 'listening', userText: 'Transcribing…' }),
       onLevel: setMicLevel,
       onTranscript: (text, isFinal) => {
         latestTranscript = text;
@@ -2802,6 +2803,7 @@ export default function App() {
     const handle = await startVoiceCapture({
       audioConfig,
       manualHoldMode: true,
+      onProcessing: () => showLiveCaption({ mode: 'listening', userText: 'Transcribing…' }),
       onLevel: setMicLevel,
       onTranscript: (text, isFinal) => {
         holdTalkRef.current.latestTranscript = text;

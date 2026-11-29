@@ -171,13 +171,23 @@ fn interrupt_all(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Dedicated audio key if set, else the key of any saved Gemini profile (zero-config voice).
+fn audio_key(profile_id: &str) -> Option<String> {
+    llm_router::get_api_key(profile_id).filter(|k| !k.trim().is_empty()).or_else(|| {
+        llm_router::load_profiles()
+            .iter()
+            .filter(|p| p.base_url.contains("generativelanguage"))
+            .find_map(|p| llm_router::get_api_key(&p.id))
+    })
+}
+
 #[tauri::command]
 async fn speak_tts(
     profile_id: String,
     text: String,
     audio_config: AudioConfig,
 ) -> Result<Option<String>, String> {
-    let api_key = llm_router::get_api_key(&profile_id);
+    let api_key = audio_key(&profile_id);
     audio::speak_tts(text, audio_config, api_key).await
 }
 
@@ -187,13 +197,7 @@ async fn transcribe_audio(
     audio_base64: String,
     audio_config: AudioConfig,
 ) -> Result<String, String> {
-    // Gemini/native STT reuses the key of any saved Gemini profile when no dedicated STT key is set.
-    let api_key = llm_router::get_api_key(&profile_id).filter(|k| !k.trim().is_empty()).or_else(|| {
-        llm_router::load_profiles()
-            .iter()
-            .filter(|p| p.base_url.contains("generativelanguage"))
-            .find_map(|p| llm_router::get_api_key(&p.id))
-    });
+    let api_key = audio_key(&profile_id);
     audio::transcribe_audio(audio_base64, audio_config, api_key).await
 }
 

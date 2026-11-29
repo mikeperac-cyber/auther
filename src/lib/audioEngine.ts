@@ -76,7 +76,50 @@ export function playDictationChime(): void {
   ]);
 }
 
+let speechRun = 0; // bumped on stop so a queued multi-chunk reply doesn't resume
+
+/** Groups sentences into ≤ ~200 char chunks (max 4) so the first one can start playing quickly. */
+export function splitForTts(text: string): string[] {
+  const sentences = text.match(/[^.!?\n]+[.!?]*\s*/g) ?? [text];
+  const chunks: string[] = [];
+  for (const s of sentences) {
+    const last = chunks.length - 1;
+    if (last >= 0 && (chunks[last].length + s.length < 200 || chunks.length >= 4)) chunks[last] += s;
+    else chunks.push(s);
+  }
+  return chunks.map((c) => c.trim()).filter(Boolean);
+}
+
+/** Natural voice via Rust (Gemini TTS): fetch all chunks at once, play in order. False means "use the system voice". */
+async function speakNatural(text: string, config: AudioConfig, callbacks?: SpeakTextCallbacks): Promise<boolean> {
+  const run = speechRun;
+  const fetches = splitForTts(text.slice(0, 1200)).map((chunk) =>
+    invokeTauri<string | null>('speak_tts', { profileId: 'audio:tts', text: chunk, audioConfig: config }).catch(() => null)
+  );
+  let started = false;
+  for (const f of fetches) {
+    const b64 = await f;
+    if (run !== speechRun) return true; // stopped by the user
+    if (!b64) {
+      if (!started) return false;
+      continue;
+    }
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const played = await playAudioBlob(new Blob([bytes], { type: 'audio/wav' }), {
+      onStart: () => {
+        if (!started) callbacks?.onStart?.();
+        started = true;
+      },
+    });
+    if (!played && !started) return false;
+    if (run !== speechRun) return true;
+  }
+  callbacks?.onEnd?.();
+  return started;
+}
+
 export function stopAllSpeech(): void {
+  speechRun++;
   if (currentSpeechCleanup) {
     const fn = currentSpeechCleanup;
     currentSpeechCleanup = null;
@@ -155,6 +198,8 @@ export async function speakText(
     return;
   }
   stopAllSpeech();
+
+  if (isTauriRuntime() && config.ttsMode !== 'openai_compat' && (await speakNatural(clean, config, callbacks))) return;
 
   if (isTauriRuntime() && config.ttsMode === 'openai_compat' && config.ttsBaseUrl.trim()) {
     try {
@@ -287,6 +332,7 @@ export async function startVoiceCapture(options: {
   onTranscript: (text: string, isFinal: boolean) => void;
   onError: (message: string) => void;
   onDone: () => void;
+  onProcessing?: () => void;
 }): Promise<VadCaptureHandle> {
   const {
     audioConfig,
@@ -295,6 +341,7 @@ export async function startVoiceCapture(options: {
     onTranscript,
     onError,
     onDone,
+    onProcessing,
   } = options;
 
   let stopped = false;
@@ -446,6 +493,7 @@ export async function startVoiceCapture(options: {
             if (!discarded && chunks.length > 0) {
               const blob = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
               if (blob.size >= 400) {
+                onProcessing?.();
                 if (isTauriRuntime()) {
                   const text = await invokeTauri<string>('transcribe_audio', {
                     profileId: 'audio:stt',
