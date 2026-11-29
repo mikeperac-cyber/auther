@@ -110,6 +110,17 @@ async fn execute_tool_call(
 }
 
 #[tauri::command]
+fn cancel_chat_turn(turn_id: String) -> Result<(), String> {
+    llm_router::cancel_turn(turn_id);
+    Ok(())
+}
+
+#[tauri::command]
+fn save_secret(key_id: String, value: String) -> Result<(), String> {
+    llm_router::save_secret(&key_id, &value)
+}
+
+#[tauri::command]
 fn set_overlay_interactive_rects(
     state: State<'_, Arc<OverlayHitState>>,
     rects: Vec<PixelRect>,
@@ -211,6 +222,8 @@ fn main() {
             fetch_models,
             capture_screen_and_uia,
             stream_chat_turn,
+            cancel_chat_turn,
+            save_secret,
             execute_tool_call,
             set_overlay_interactive_rects,
             interrupt_all,

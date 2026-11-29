@@ -1,5 +1,5 @@
 use crate::types::{
-    ChatTurnRequest, DiscoveredServer, LlmDeltaEvent, ParsedToolCall, ProviderCapabilities,
+    ChatMessage, ChatTurnRequest, DiscoveredServer, LlmDeltaEvent, ParsedToolCall, ProviderCapabilities,
     ProviderKind, ProviderProfile,
 };
 use futures_util::StreamExt;
@@ -177,6 +177,65 @@ pub fn extract_xml_tool_calls(buffer: &mut String) -> Vec<ParsedToolCall> {
     calls
 }
 
+pub fn build_chat_payload(
+    profile: &ProviderProfile,
+    messages: &[ChatMessage],
+    tools: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let api_messages: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|m| match (&m.image_base64, profile.capabilities.vision) {
+            (Some(img), true) => serde_json::json!({
+                "role": m.role,
+                "content": [
+                    { "type": "text", "text": m.content },
+                    { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{img}") } }
+                ]
+            }),
+            _ => serde_json::json!({ "role": m.role, "content": m.content }),
+        })
+        .collect();
+    let mut payload = serde_json::json!({
+        "model": profile.selected_model,
+        "messages": api_messages,
+        "stream": true
+    });
+    if let Some(t) = tools {
+        if profile.capabilities.native_tools && !profile.capabilities.compact_prompt {
+            payload["tools"] = t;
+        }
+    }
+    payload
+}
+
+static CANCELLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn cancel_turn(turn_id: String) {
+    if let Ok(mut c) = CANCELLED.lock() {
+        c.push(turn_id);
+    }
+}
+
+fn take_cancelled(turn_id: &str) -> bool {
+    CANCELLED
+        .lock()
+        .map(|mut c| {
+            let hit = c.iter().any(|t| t == turn_id);
+            c.retain(|t| t != turn_id);
+            hit
+        })
+        .unwrap_or(false)
+}
+
+pub fn save_secret(key_id: &str, value: &str) -> Result<(), String> {
+    let entry = Entry::new(KEYRING_SERVICE, key_id).map_err(|e| e.to_string())?;
+    if value.trim().is_empty() {
+        let _ = entry.delete_credential();
+        return Ok(());
+    }
+    entry.set_password(value.trim()).map_err(|e| e.to_string())
+}
+
 pub async fn stream_chat_turn(app: AppHandle, req: ChatTurnRequest) -> Result<String, String> {
     let profiles = load_profiles();
     let profile = profiles
@@ -187,35 +246,7 @@ pub async fn stream_chat_turn(app: AppHandle, req: ChatTurnRequest) -> Result<St
     let api_key = get_api_key(&profile.id);
     let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
 
-    let mut api_messages = Vec::new();
-    for m in &req.messages {
-        if profile.capabilities.vision {
-            if let Some(img) = &m.image_base64 {
-                api_messages.push(serde_json::json!({
-                    "role": m.role,
-                    "content": [
-                        { "type": "text", "text": m.content },
-                        { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{img}") } }
-                    ]
-                }));
-                continue;
-            }
-        }
-        api_messages.push(serde_json::json!({
-            "role": m.role,
-            "content": m.content
-        }));
-    }
-
-    let mut payload = serde_json::json!({
-        "model": profile.selected_model,
-        "messages": api_messages,
-        "stream": true
-    });
-
-    if profile.capabilities.native_tools && !profile.capabilities.compact_prompt {
-        payload["tools"] = openai_tool_definitions();
-    }
+    let payload = build_chat_payload(&profile, &req.messages, req.tools.clone());
 
     let client = reqwest::Client::new();
     let mut http_req = client.post(&url).json(&payload);
@@ -243,6 +274,9 @@ pub async fn stream_chat_turn(app: AppHandle, req: ChatTurnRequest) -> Result<St
     let mut native_tool_acc: HashMap<usize, (String, String, String)> = HashMap::new();
 
     while let Some(chunk) = stream.next().await {
+        if take_cancelled(&req.turn_id) {
+            return Ok(req.turn_id);
+        }
         let bytes = chunk.map_err(|e| format!("Stream read error: {e}"))?;
         sse_buf.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -332,151 +366,33 @@ pub async fn stream_chat_turn(app: AppHandle, req: ChatTurnRequest) -> Result<St
         }
     }
 
+    let _ = app.emit(
+        "aether://llm-delta",
+        LlmDeltaEvent { turn_id: req.turn_id.clone(), delta_text: None, tool_call: None, done: true, error: None },
+    );
     Ok(req.turn_id)
 }
 
-fn openai_tool_definitions() -> serde_json::Value {
-    serde_json::json!([
-        {
-            "type": "function",
-            "function": {
-                "name": "draw_on_screen",
-                "description": "Draw pointer, box, arrow, circle annotations in normalized 0-1000 coordinates, or clear.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "elements": { "type": "array", "items": { "type": "object" } }
-                    },
-                    "required": ["elements"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "manage_notepad",
-                "description": "Open, update, append, or close a floating Markdown notepad.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["open", "update", "append", "close"] },
-                        "notepad_id": { "type": "string" },
-                        "title": { "type": "string" },
-                        "markdown_content": { "type": "string" },
-                        "append": { "type": "boolean" }
-                    },
-                    "required": ["action"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "open_or_focus_app",
-                "description": "Open or focus a Windows application.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "app_name": { "type": "string" },
-                        "args": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["app_name"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "click_ui_element",
-                "description": "Click an interactive UI element by accessible name or 0-1000 coordinates.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "target_name": { "type": "string" },
-                        "x": { "type": "number" },
-                        "y": { "type": "number" },
-                        "button": { "type": "string", "enum": ["left", "double", "right"] }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "type_text_or_hotkey",
-                "description": "Type Unicode text or dispatch hotkeys.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "text": { "type": "string" },
-                        "keys": { "type": "array", "items": { "type": "string" } }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "switch_screen_or_window",
-                "description": "Switch active window, move window across monitors, or switch Virtual Desktops.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "mode": { "type": "string" },
-                        "target": { "type": "string" }
-                    },
-                    "required": ["mode"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "google_search",
-                "description": "Open Google search in Chrome or fetch search results in background.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "open_in_chrome": { "type": "boolean" }
-                    },
-                    "required": ["query", "open_in_chrome"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "create_windows_shortcut",
-                "description": "Create a Windows .lnk shortcut on Desktop or Start Menu.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "target": { "type": "string" },
-                        "arguments": { "type": "string" },
-                        "hotkey": { "type": "string" },
-                        "location": { "type": "string", "enum": ["desktop", "start_menu"] }
-                    },
-                    "required": ["name", "target", "location"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "create_files_or_code",
-                "description": "Generate scripts or multi-file code projects in ~/Desktop/AetherWorkspace.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "project_dir": { "type": "string" },
-                        "files": { "type": "array", "items": { "type": "object" } },
-                        "open_in_vscode": { "type": "boolean" }
-                    },
-                    "required": ["project_dir", "files"]
-                }
-            }
-        }
-    ])
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> ProviderProfile {
+        serde_json::from_str(r#"{"id":"g","name":"Gemini","kind":"gemini","baseUrl":"https://x/v1","apiKey":"",
+            "customHeaders":{},"selectedModel":"m","availableModels":[],
+            "capabilities":{"vision":true,"nativeTools":true,"compactPrompt":false},
+            "maxImageEdge":1280,"realtimeWsEnabled":false}"#).unwrap()
+    }
+
+    #[test]
+    fn deserializes_frontend_profile() {
+        assert_eq!(profile().kind, ProviderKind::Gemini);
+    }
+
+    #[test]
+    fn uses_request_tools() {
+        let tools = serde_json::json!([{"type":"function","function":{"name":"guide_task"}}]);
+        assert_eq!(build_chat_payload(&profile(), &[], Some(tools.clone()))["tools"], tools);
+        assert!(build_chat_payload(&profile(), &[], None).get("tools").is_none());
+    }
 }

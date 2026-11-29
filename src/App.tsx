@@ -22,6 +22,7 @@ import {
   streamAssistantChat,
   syncInteractiveRects,
 } from './lib/runtimeBridge';
+import { syncProfilesToNative } from './lib/nativeChat';
 import {
   OPENAI_TOOLS_SCHEMA,
   buildSystemPrompt,
@@ -433,6 +434,14 @@ export default function App() {
       delete document.documentElement.dataset.tauri;
     }
   }, [isTauri]);
+
+  // Native: keys go to Credential Manager, never localStorage.
+  const persistProfiles = (next: ProviderProfile[], previous: ProviderProfile[]) => {
+    if (!isTauri) return localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+    syncProfilesToNative(next, previous)
+      .then((saved) => localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(saved)))
+      .catch((err) => setAssistantReply(`Saving provider failed: ${String(err)}`));
+  };
 
   const registerInteractiveBounds = useCallback((id: string, rect: PixelRect | null) => {
     if (rect) {
@@ -1401,16 +1410,26 @@ export default function App() {
         if (effectiveConnector === 'web') {
           const q = params.query?.trim() || agentInput.goal;
           pushStep(`Searching web for "${q}"...`);
-          const resp = await fetch('/api/web/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: q }),
-          });
-          if (!resp.ok) {
-            throw new Error(`Web search returned HTTP ${resp.status}`);
+          let results: SearchResultItem[];
+          if (isTauri) {
+            const res = await invokeTauri<{ ok: boolean; summary: string; data?: { results?: SearchResultItem[] } }>(
+              'execute_tool_call',
+              { toolName: 'google_search', argsJson: JSON.stringify({ query: q, open_in_chrome: false }), safetyMode }
+            );
+            if (!res.ok) throw new Error(res.summary);
+            results = res.data?.results ?? [];
+          } else {
+            const resp = await fetch('/api/web/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: q }),
+            });
+            if (!resp.ok) {
+              throw new Error(`Web search returned HTTP ${resp.status}`);
+            }
+            const json = (await resp.json()) as { results?: SearchResultItem[] };
+            results = json.results ?? [];
           }
-          const json = (await resp.json()) as { results?: SearchResultItem[] };
-          const results = json.results ?? [];
           const md =
             results.length === 0
               ? `No cached web results returned for "${q}".`
@@ -1433,6 +1452,7 @@ export default function App() {
 
         if (effectiveConnector === 'workspace') {
           pushStep('Inspecting AetherWorkspace files...');
+          if (isTauri) throw new Error('Workspace listing is only available in the browser preview.');
           const wsResp = await fetch('/api/workspace/files');
           const wsJson = (await wsResp.json()) as {
             files?: Array<{ path: string; size: number }>;
@@ -3161,7 +3181,7 @@ export default function App() {
         onUpdateProfiles={(next, activeId) => {
           setProfiles(next);
           setActiveProfileId(activeId);
-          localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+          persistProfiles(next, profiles);
           localStorage.setItem(STORAGE_ACTIVE_PROFILE_KEY, activeId);
         }}
         onSaveSafety={(nextMode) => {
@@ -3513,7 +3533,7 @@ export default function App() {
         onSaveProfiles={(next, activeId) => {
           setProfiles(next);
           setActiveProfileId(activeId);
-          localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+          persistProfiles(next, profiles);
           localStorage.setItem(STORAGE_ACTIVE_PROFILE_KEY, activeId);
         }}
         onSaveAudio={(nextAudio) => {

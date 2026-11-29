@@ -93,6 +93,8 @@ export const DEFAULT_PROFILES: ProviderProfile[] = [
 
 export async function fetchGeminiStatus(): Promise<GeminiStatusInfo> {
   try {
+    // Native has no Gemini server; Gemini runs as a normal key-based profile there.
+    if (isTauriRuntime()) throw new Error('no server');
     const resp = await fetch('/api/gemini/status', {
       method: 'GET',
       signal: AbortSignal.timeout(4000),
@@ -179,6 +181,11 @@ export async function probeLocalServers(): Promise<DiscoveredServer[]> {
 }
 
 export async function fetchModelsForProfile(profile: ProviderProfile): Promise<string[]> {
+  if (isTauriRuntime()) {
+    const { saveProfileToNative } = await import('./nativeChat');
+    await saveProfileToNative(profile);
+    return invokeTauri<string[]>('fetch_models', { profileId: profile.id });
+  }
   if (profile.kind === 'gemini') {
     const status = await fetchGeminiStatus();
     return status.models.length > 0
@@ -663,6 +670,13 @@ export async function streamAssistantChat(params: {
     handlers,
     onProviderResolved,
   } = params;
+
+  if (isTauriRuntime()) {
+    const { streamTauriChat, resolveNativeProfile } = await import('./nativeChat');
+    onProviderResolved?.(`${profile.name} (${profile.selectedModel})`, false);
+    await streamTauriChat({ profile: resolveNativeProfile(profile), messages, tools, signal, handlers });
+    return;
+  }
 
   if (profile.kind === 'gemini') {
     onProviderResolved?.(profile.selectedModel || 'gemini-4-hydrogen', false);

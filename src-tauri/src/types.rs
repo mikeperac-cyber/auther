@@ -26,6 +26,7 @@ pub struct PixelRect {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    Gemini,
     Custom,
     Ollama,
     Lmstudio,
@@ -125,6 +126,9 @@ pub struct ChatTurnRequest {
     pub profile_id: String,
     pub messages: Vec<ChatMessage>,
     pub screen_context: Option<ScreenContextPayload>,
+    /// OpenAI tool schema from the frontend (single source of truth).
+    #[serde(default)]
+    pub tools: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
