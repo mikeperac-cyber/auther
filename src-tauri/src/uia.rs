@@ -8,7 +8,6 @@ pub fn collect_top_controls(
     height_px: u32,
     cursor_norm: &NormalizedPoint,
 ) -> (String, Vec<UiaElementSummary>) {
-    use uiautomation::types::TreeScope;
     use uiautomation::{UIAutomation, UIElement};
 
     let automation = match UIAutomation::new() {
@@ -27,10 +26,7 @@ pub fn collect_top_controls(
     };
 
     let active_title = root.get_name().unwrap_or_else(|_| "Active Window".to_string());
-    let walker = match automation.create_matcher() {
-        Ok(m) => m.from(root).timeout(250),
-        Err(_) => return (active_title, Vec::new()),
-    };
+    let walker = automation.create_matcher().from(root).timeout(250);
 
     let mut collected = Vec::new();
     if let Ok(elements) = walker.find_all() {

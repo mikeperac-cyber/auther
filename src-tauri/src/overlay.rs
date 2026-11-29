@@ -29,9 +29,8 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
             Ok(h) => h.0 as isize,
             Err(_) => return,
         };
-        let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
-
         unsafe {
+            let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             let new_style =
                 ex_style | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0;
@@ -45,6 +44,8 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
         let app_handle = app.clone();
         // ~45Hz dynamic hit-test + global OS cursor streaming so the companion cursor follows across any window
         std::thread::spawn(move || {
+            // HWND isn't Send; rebuild it inside the thread from the raw handle.
+            let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
             let mut last_pt = POINT { x: -1, y: -1 };
             loop {
                 std::thread::sleep(Duration::from_millis(22));

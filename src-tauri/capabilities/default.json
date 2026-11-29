@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "windows": ["overlay"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-position",
+    "core:window:allow-set-size",
+    "global-shortcut:default"
+  ]
+}
