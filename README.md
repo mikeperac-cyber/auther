@@ -32,6 +32,8 @@ Open `http://localhost:3000` in your browser.
 > **Tip for Local Ollama / LM Studio in Browser Preview:** Ensure CORS is enabled on your local model server (e.g., `OLLAMA_ORIGINS="*"` for Ollama or enable CORS in LM Studio settings) so direct `localhost` browser requests succeed cleanly.
 
 ### 2. Native Windows Desktop Build (Tauri v2 + Rust)
+The installed app needs no Node server: chat, models, search and voice run through Rust, and API keys live in Windows Credential Manager. Gemini works as a normal key-based profile. Speech-to-text needs an OpenAI-compatible STT endpoint (OpenAI, Groq, or a local faster-whisper server).
+
 On a Windows 10/11 machine with **Rust** (`rustup`), **MSVC Build Tools**, and **WebView2**:
 ```bash
 npm install
