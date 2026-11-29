@@ -2,6 +2,17 @@
 @import "katex/dist/katex.min.css";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Premium palette: every "blue" accent in the app becomes one refined indigo-violet ramp. */
+@theme {
+  --color-blue-300: #c4b5fd;
+  --color-blue-400: #a78bfa;
+  --color-blue-500: #8b5cf6;
+  --color-blue-600: #7c3aed;
+  --color-blue-700: #6d28d9;
+  --color-sky-300: #c4b5fd;
+  --color-sky-400: #a78bfa;
+}
+
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -13,6 +24,40 @@
   body {
     font-family: var(--font-sans);
     overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    letter-spacing: -0.005em;
+  }
+
+  ::selection {
+    background: rgb(139 92 246 / 0.35);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease,
+      box-shadow 160ms ease, transform 120ms ease;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.97);
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(167 139 250 / 0.9);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition: none !important;
+      animation: none !important;
+    }
   }
 
   html[data-tauri="true"],
@@ -59,4 +104,20 @@
     linear-gradient(to right, rgba(214, 198, 190, 0.36) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(214, 198, 190, 0.36) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+
+/* Shared glass surface for floating HUD panels */
+.glass-panel {
+  background: linear-gradient(180deg, rgb(24 24 32 / 0.92), rgb(12 12 18 / 0.94));
+  border: 1px solid rgb(255 255 255 / 0.09);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 60px -12px rgb(0 0 0 / 0.7);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+
+.btn-primary {
+  background: linear-gradient(180deg, #8b5cf6, #6d28d9);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.25) inset, 0 6px 16px -6px rgb(124 58 237 / 0.7);
+}
+.btn-primary:hover {
+  filter: brightness(1.08);
 }

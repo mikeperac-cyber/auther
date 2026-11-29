@@ -251,16 +251,16 @@ export function SettingsModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-      <div className="flex h-[min(700px,90vh)] w-[min(980px,96vw)] flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-md">
+      <div className="flex h-[min(700px,90vh)] w-[min(980px,96vw)] flex-col overflow-hidden glass-panel rounded-3xl text-slate-100">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div>
             <h2 className="font-display text-lg font-semibold tracking-tight text-white">
-              Providers, Audio & Safety Settings
+              Settings
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Universal OpenAI-compatible REST/SSE endpoints, local model auto-discovery, and audio pipelines.
+              Connect any AI provider, set up voice, and choose how much AetherCursor may do on its own.
             </p>
           </div>
           <button
@@ -557,7 +557,7 @@ export function SettingsModal({
                             type="button"
                             onClick={handleConnect}
                             disabled={connecting}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                           >
                             <span>{connecting ? 'Testing…' : 'Connect & test'}</span>
                           </button>

@@ -318,11 +318,11 @@ export function LiveDeviceScreenStage({
 
       {/* Compact, non-intrusive floating first-run launcher bar (never a full window) */}
       {showFloatingHintBar && (
-        <div className="fixed bottom-5 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-neutral-950/90 px-2.5 py-1.5 text-xs text-slate-200 shadow-[0_12px_36px_rgba(0,0,0,0.65)] backdrop-blur-md">
+        <div className="fixed bottom-5 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 glass-panel rounded-2xl px-2.5 py-2 text-xs text-slate-200">
           <button
             type="button"
             onClick={() => onStartDemoLesson?.('lesson_screen_basics')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-500 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 btn-primary rounded-lg px-3 py-1 text-[11px] font-semibold text-white whitespace-nowrap shrink-0"
           >
             <Compass className="h-3 w-3" />
             <span>Try Guided Demo</span>
@@ -334,7 +334,7 @@ export function LiveDeviceScreenStage({
               onClick={onShareRealScreen}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-100 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
             >
-              <MonitorUp className="h-3 w-3 text-emerald-400" />
+              <MonitorUp className="h-3 w-3 text-slate-400" />
               <span>Share Screen</span>
             </button>
           )}
@@ -344,7 +344,7 @@ export function LiveDeviceScreenStage({
             onClick={() => uploadInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
           >
-            <ImagePlus className="h-3 w-3 text-blue-400" />
+            <ImagePlus className="h-3 w-3 text-slate-400" />
             <span>Screenshot / Ctrl+V</span>
           </button>
 
@@ -354,7 +354,7 @@ export function LiveDeviceScreenStage({
               onClick={onOpenNotepad}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
             >
-              <StickyNote className="h-3 w-3 text-amber-300" />
+              <StickyNote className="h-3 w-3 text-slate-400" />
               <span>Notepad</span>
             </button>
           )}
@@ -365,7 +365,7 @@ export function LiveDeviceScreenStage({
               onClick={onToggle3DExplainer}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
             >
-              <Box className="h-3 w-3 text-sky-400" />
+              <Box className="h-3 w-3 text-slate-400" />
               <span>3D View</span>
             </button>
           )}
@@ -529,7 +529,7 @@ export function LiveDeviceScreenStage({
               title="Send formula to Notepad"
               className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap shrink-0"
             >
-              <StickyNote className="h-3 w-3 text-amber-300" />
+              <StickyNote className="h-3 w-3 text-slate-400" />
               <span>Note</span>
             </button>
           </div>
