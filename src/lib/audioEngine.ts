@@ -90,32 +90,89 @@ export function splitForTts(text: string): string[] {
   return chunks.map((c) => c.trim()).filter(Boolean);
 }
 
-/** Natural voice via Rust (Gemini TTS): fetch all chunks at once, play in order. False means "use the system voice". */
-async function speakNatural(text: string, config: AudioConfig, callbacks?: SpeakTextCallbacks): Promise<boolean> {
+export interface SpeechStream {
+  push: (text: string) => void;
+  /** Resolves true if natural audio played (or was stopped by the user); false means "speak it with the system voice". */
+  end: () => Promise<boolean>;
+}
+
+/** Natural voice via Rust (Gemini TTS). Text can arrive while the model is still streaming; each finished sentence group is fetched at once and played in order. */
+export function createSpeechStream(config: AudioConfig, callbacks?: SpeakTextCallbacks): SpeechStream {
+  stopAllSpeech();
   const run = speechRun;
-  const fetches = splitForTts(text.slice(0, 1200)).map((chunk) =>
-    invokeTauri<string | null>('speak_tts', { profileId: 'audio:tts', text: chunk, audioConfig: config }).catch(() => null)
-  );
-  let started = false;
-  for (const f of fetches) {
-    const b64 = await f;
-    if (run !== speechRun) return true; // stopped by the user
-    if (!b64) {
-      if (!started) return false;
-      continue;
+  const queue: Promise<string | null>[] = [];
+  let buf = '';
+  let sent = 0;
+  let ended = false;
+  let wake: (() => void) | null = null;
+
+  const enqueue = (text: string) => {
+    if (!text.trim() || sent > 1200) return;
+    sent += text.length;
+    queue.push(invokeTauri<string | null>('speak_tts', { profileId: 'audio:tts', text: text.trim(), audioConfig: config }).catch(() => null));
+    wake?.();
+  };
+  const cut = (final: boolean) => {
+    for (;;) {
+      const min = queue.length === 0 ? 24 : 160; // short first chunk so audio starts early
+      const ends = [...buf.matchAll(/[.!?\n](?=\s|$)/g)].map((m) => m.index! + 1);
+      const at = ends.find((i) => i >= min);
+      if (at === undefined) break;
+      enqueue(buf.slice(0, at));
+      buf = buf.slice(at);
     }
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const played = await playAudioBlob(new Blob([bytes], { type: 'audio/wav' }), {
-      onStart: () => {
-        if (!started) callbacks?.onStart?.();
-        started = true;
-      },
-    });
-    if (!played && !started) return false;
-    if (run !== speechRun) return true;
-  }
-  callbacks?.onEnd?.();
-  return started;
+    if (final) {
+      enqueue(buf);
+      buf = '';
+    }
+  };
+
+  const played = (async () => {
+    let started = false;
+    for (let i = 0; ; i++) {
+      while (i >= queue.length) {
+        if (ended) {
+          if (started) callbacks?.onEnd?.();
+          return started;
+        }
+        await new Promise<void>((r) => (wake = r));
+      }
+      const b64 = await queue[i];
+      if (run !== speechRun) return true; // stopped by the user
+      if (!b64) {
+        if (!started) return false;
+        continue;
+      }
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const ok = await playAudioBlob(new Blob([bytes], { type: 'audio/wav' }), {
+        onStart: () => {
+          if (!started) callbacks?.onStart?.();
+          started = true;
+        },
+      });
+      if (!ok && !started) return false;
+      if (run !== speechRun) return true;
+    }
+  })();
+
+  return {
+    push: (text) => {
+      buf += text;
+      cut(false);
+    },
+    end: () => {
+      ended = true;
+      cut(true);
+      wake?.();
+      return played;
+    },
+  };
+}
+
+async function speakNatural(text: string, config: AudioConfig, callbacks?: SpeakTextCallbacks): Promise<boolean> {
+  const stream = createSpeechStream(config, callbacks);
+  stream.push(text.slice(0, 1200));
+  return stream.end();
 }
 
 export function stopAllSpeech(): void {

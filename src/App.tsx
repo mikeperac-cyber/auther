@@ -36,6 +36,7 @@ import {
   playCaptureShutterChime,
   playDictationChime,
   speakText,
+  createSpeechStream,
   startVoiceCapture,
   stopAllSpeech,
   type VadCaptureHandle,
@@ -2133,6 +2134,14 @@ export default function App() {
 
       let fullReply = '';
       const pendingTools: Promise<void>[] = [];
+      // Native: start speaking while the model is still writing, instead of after the whole reply.
+      const speech =
+        isTauri && audioConfig.ttsMode !== 'openai_compat'
+          ? createSpeechStream(audioConfig, {
+              onStart: () => showLiveCaption({ mode: 'speaking', assistantText: fullReply }),
+              onEnd: () => scheduleCaptionFade(5500),
+            })
+          : null;
 
       try {
         await streamAssistantChat({
@@ -2146,6 +2155,7 @@ export default function App() {
           handlers: {
             onDeltaText: (chunk) => {
               fullReply += chunk;
+              speech?.push(chunk);
               setAssistantReply(fullReply);
               showLiveCaption({
                 mode: 'thinking',
@@ -2278,9 +2288,10 @@ export default function App() {
               pendingTools.push(job);
             },
             onDone: async () => {
-              await Promise.all(pendingTools);
               setThinking(false);
-              if (fullReply.trim()) {
+              const spoken = speech ? await speech.end() : false;
+              await Promise.all(pendingTools);
+              if (fullReply.trim() && !spoken) {
                 void speakText(fullReply, audioConfig, {
                   onStart: () => {
                     showLiveCaption({ mode: 'speaking', assistantText: fullReply });

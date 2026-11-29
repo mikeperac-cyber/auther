@@ -120,15 +120,12 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
                     .unwrap_or(false);
 
                 let want_transparent = !hit;
-                let currently_transparent = state
-                    .is_transparent
-                    .lock()
-                    .map(|g| *g)
-                    .unwrap_or(true);
-
-                if want_transparent != currently_transparent {
-                    unsafe {
-                        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                // Read the real style every tick: moving/showing the window can reset it behind our back,
+                // which left the overlay swallowing clicks while a cached flag said "transparent".
+                unsafe {
+                    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    let is_transparent = ex_style & WS_EX_TRANSPARENT.0 != 0;
+                    if is_transparent != want_transparent {
                         let updated = if want_transparent {
                             ex_style | WS_EX_TRANSPARENT.0
                         } else {
@@ -136,9 +133,9 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
                         };
                         let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, updated as i32);
                     }
-                    if let Ok(mut g) = state.is_transparent.lock() {
-                        *g = want_transparent;
-                    }
+                }
+                if let Ok(mut g) = state.is_transparent.lock() {
+                    *g = want_transparent;
                 }
             }
         });
