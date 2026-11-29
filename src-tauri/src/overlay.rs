@@ -44,16 +44,23 @@ pub fn to_physical(r: &PixelRect, scale: f64, origin: (i32, i32)) -> PixelRect {
 pub fn follow_cursor_monitor(app: &AppHandle, state: &OverlayHitState) {
     let Some(rect) = crate::capture::monitor_under_cursor() else { return };
     if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.unmaximize(); // maximized windows ignore set_position
-        let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
-        let _ = w.set_size(tauri::PhysicalSize::new(rect.2, rect.3));
+        let already_there = w.current_monitor().ok().flatten().is_some_and(|m| {
+            let (p, s) = (m.position(), m.size());
+            (p.x, p.y, s.width, s.height) == rect
+        });
+        // Only move when the cursor is on another monitor. A window that exactly covers its monitor is treated
+        // by Windows as fullscreen: the taskbar hides and the desktop stops updating, so stay 1px short.
+        if !already_there {
+            let _ = w.unmaximize(); // maximized windows ignore set_position
+            let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
+            let _ = w.set_size(tauri::PhysicalSize::new(rect.2, rect.3.saturating_sub(1)));
+        }
         reproject_rects(&w, state);
     }
     if let Ok(mut m) = state.monitor_rect.lock() {
         *m = Some(rect);
     }
 }
-
 
 #[cfg(windows)]
 pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
