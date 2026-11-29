@@ -448,7 +448,9 @@ export default function App() {
 
   const registerInteractiveBounds = useCallback((id: string, rect: PixelRect | null) => {
     if (rect) {
-      interactiveBoundsRef.current.set(id, rect);
+      // Physical px: devicePixelRatio covers display scale and webview zoom.
+      const k = window.devicePixelRatio || 1;
+      interactiveBoundsRef.current.set(id, { x: Math.floor(rect.x * k), y: Math.floor(rect.y * k), w: Math.ceil(rect.w * k), h: Math.ceil(rect.h * k) });
     } else {
       interactiveBoundsRef.current.delete(id);
     }

@@ -14,12 +14,17 @@ pub struct OverlayHitState {
 }
 
 pub fn reproject_rects(window: &tauri::WebviewWindow, state: &OverlayHitState) {
-    let scale = window.scale_factor().unwrap_or(1.0);
+    // Rects arrive already multiplied by the webview's devicePixelRatio (which includes
+    // zoom/text scaling that window.scale_factor() misses), so only the origin is applied here.
+    let scale = 1.0;
     // Client-area origin: a maximized window's outer rect includes an invisible -8px frame.
     let origin = window.inner_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
     let css = state.css_rects.lock().map(|r| r.clone()).unwrap_or_default();
     if let Ok(mut g) = state.interactive_rects.lock() {
         *g = css.iter().map(|r| to_physical(r, scale, origin)).collect();
+        if std::env::var_os("AETHER_DEBUG_HIT").is_some() {
+            eprintln!("hit: scale={scale} origin={origin:?} css={css:?} phys={g:?}");
+        }
     }
 }
 

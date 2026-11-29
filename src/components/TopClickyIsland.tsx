@@ -284,7 +284,7 @@ export function TopClickyIsland({
           x: Math.max(0, Math.round(window.innerWidth / 2 - w / 2)),
           y: 0,
           w,
-          h: 12,
+          h: 18, // easy-to-hit hot strip while collapsed
         });
         return;
       }
@@ -300,7 +300,12 @@ export function TopClickyIsland({
     const obs = new ResizeObserver(report);
     obs.observe(el);
     window.addEventListener('resize', report);
+    // Re-measure once open/close animations settle; ResizeObserver misses transform changes.
+    el.addEventListener('transitionend', report);
+    const settle = window.setTimeout(report, 350);
     return () => {
+      window.clearTimeout(settle);
+      el.removeEventListener('transitionend', report);
       obs.disconnect();
       window.removeEventListener('resize', report);
     };

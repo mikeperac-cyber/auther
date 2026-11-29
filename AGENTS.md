@@ -97,7 +97,7 @@ Model-chosen points for `draw_on_screen` pointer/circle and `click_ui_element` a
 - `set_escape_hotkey(enabled: bool) -> Result<(), String>` (Esc is global only while something can be interrupted)
 - `get_foreground_signature() -> { windowTitle, focusedName }`
 - `execute_tool_call(tool_name: String, args_json: String, safety_mode: SafetyMode) -> Result<ToolResult, String>`
-- `set_overlay_interactive_rects(rects: Vec<PixelRect>) -> Result<(), String>` (CSS px relative to the overlay; Rust converts to physical screen px)
+- `set_overlay_interactive_rects(rects: Vec<PixelRect>) -> Result<(), String>` (CSS px × `devicePixelRatio`, relative to the overlay client area; Rust adds the window origin)
 - `interrupt_all() -> Result<(), String>`
 - `speak_tts(profile_id: String, text: String, audio_config: AudioConfig) -> Result<Option<String>, String>` (base64 mp3 for `openai_compat`, else `None` and the WebView speaks)
 - `transcribe_audio(audio_base64: String, audio_config: AudioConfig) -> Result<String, String>`

@@ -20,7 +20,7 @@ import type {
   ProviderProfile,
   SafetyMode,
 } from '../types';
-import { fetchModelsForProfile, probeLocalServers } from '../lib/runtimeBridge';
+import { fetchModelsForProfile, isTauriRuntime, probeLocalServers } from '../lib/runtimeBridge';
 
 interface SettingsModalProps {
   open: boolean;
@@ -71,6 +71,8 @@ export function SettingsModal({
   onSaveWakeShortcut,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<'providers' | 'audio' | 'safety'>('providers');
+  const [connectStatus, setConnectStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [draftProfiles, setDraftProfiles] = useState<ProviderProfile[]>(profiles);
   const [selectedId, setSelectedId] = useState<string>(activeProfileId);
   const [modelSearch, setModelSearch] = useState('');
@@ -144,8 +146,6 @@ export function SettingsModal({
     onSaveProfiles(next, nextActive);
   };
 
-  const [connectStatus, setConnectStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [connecting, setConnecting] = useState(false);
   const handleConnect = async () => {
     if (!activeProfile) return;
     setConnecting(true);
@@ -466,7 +466,7 @@ export function SettingsModal({
                     </label>
                   </div>
 
-                  {activeProfile.kind === 'gemini' ? (
+                  {activeProfile.kind === 'gemini' && !isTauriRuntime() ? (
                     <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
                       <div>
                         <h3 className="text-sm font-semibold text-white">
