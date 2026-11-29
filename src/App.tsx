@@ -2019,7 +2019,7 @@ export default function App() {
     drawingCount: annotations.length,
   });
   useEffect(() => {
-    if (isTauri) void invokeTauri('set_escape_hotkey', { enabled: escapeWanted }).catch(() => {});
+    if (isTauri) void invokeTauri('set_escape_hotkey', { enabled: escapeWanted }).catch((e) => console.warn('Esc hotkey unavailable:', e));
   }, [isTauri, escapeWanted]);
 
   const runAgentTurn = useCallback(

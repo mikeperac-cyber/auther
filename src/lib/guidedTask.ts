@@ -51,7 +51,8 @@ export function reduceGuide(s: GuideState, e: GuideEvent): { state: GuideState; 
     case 'signature': {
       if (s.status !== 'showing' || sameSig(s.baseline, e.sig)) return none();
       const changed = { ...s, lastChangeAt: e.now, nudged: false };
-      if (e.now - s.lastCheckAt < DEBOUNCE_MS) return none(changed);
+      // After MAX checks on one step, stop spending model calls until the user says done.
+      if (e.now - s.lastCheckAt < DEBOUNCE_MS || s.checksThisStep >= MAX_CHECKS_PER_STEP) return none(changed);
       return { state: { ...changed, status: 'checking', lastCheckAt: e.now }, effect: 'check' };
     }
     case 'user_done':
@@ -70,7 +71,7 @@ export function reduceGuide(s: GuideState, e: GuideEvent): { state: GuideState; 
       }
       const checks = s.checksThisStep + 1;
       const nudge = e.status === 'stuck' || checks >= MAX_CHECKS_PER_STEP;
-      return { state: { ...base, checksThisStep: nudge ? 0 : checks }, effect: nudge ? 'nudge' : null };
+      return { state: { ...base, checksThisStep: checks }, effect: nudge ? 'nudge' : null };
     }
   }
 }

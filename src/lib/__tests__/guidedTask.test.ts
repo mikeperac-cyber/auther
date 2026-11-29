@@ -70,6 +70,12 @@ describe('reduceGuide', () => {
     });
   });
 
+  it('stops auto-checking after 3 checks on a step until the user says done', () => {
+    const s = { ...s0(), checksThisStep: 3 };
+    expect(reduceGuide(s, { type: 'signature', sig: sigB, now: 99999 }).effect).toBeNull();
+    expect(reduceGuide(s, { type: 'user_done', now: 99999 }).effect).toBe('check');
+  });
+
   it('abandons from any state', () => {
     expect(reduceGuide(checking(), { type: 'abandon' })).toMatchObject({ effect: null, state: { status: 'abandoned' } });
   });

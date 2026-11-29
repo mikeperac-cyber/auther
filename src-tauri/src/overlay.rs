@@ -9,6 +9,17 @@ pub struct OverlayHitState {
     pub is_transparent: Mutex<bool>,
     /// Physical rect of the monitor the overlay currently covers.
     pub monitor_rect: Mutex<Option<(i32, i32, u32, u32)>>,
+    /// Last rects from the frontend in CSS px, re-projected whenever the overlay moves.
+    pub css_rects: Mutex<Vec<PixelRect>>,
+}
+
+pub fn reproject_rects(window: &tauri::WebviewWindow, state: &OverlayHitState) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let origin = window.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+    let css = state.css_rects.lock().map(|r| r.clone()).unwrap_or_default();
+    if let Ok(mut g) = state.interactive_rects.lock() {
+        *g = css.iter().map(|r| to_physical(r, scale, origin)).collect();
+    }
 }
 
 /// DOM rects arrive in CSS px relative to the overlay; hit-testing needs physical screen px.
@@ -27,17 +38,13 @@ pub fn follow_cursor_monitor(app: &AppHandle, state: &OverlayHitState) {
     if let Some(w) = app.get_webview_window("overlay") {
         let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
         let _ = w.set_size(tauri::PhysicalSize::new(rect.2, rect.3));
+        reproject_rects(&w, state);
     }
     if let Ok(mut m) = state.monitor_rect.lock() {
         *m = Some(rect);
     }
 }
 
-pub fn update_interactive_rects(state: &Arc<OverlayHitState>, rects: Vec<PixelRect>) {
-    if let Ok(mut guard) = state.interactive_rects.lock() {
-        *guard = rects;
-    }
-}
 
 #[cfg(windows)]
 pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {

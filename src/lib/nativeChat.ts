@@ -103,6 +103,7 @@ export async function streamTauriChat(params: {
     if (payload.done) finish(handlers.onDone);
   });
 
+  if (signal.aborted) return finish(); // aborted while we were subscribing
   signal.addEventListener('abort', () => {
     if (finished) return;
     finish();

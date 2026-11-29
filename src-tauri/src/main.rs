@@ -153,10 +153,10 @@ fn set_overlay_interactive_rects(
     state: State<'_, Arc<OverlayHitState>>,
     rects: Vec<PixelRect>,
 ) -> Result<(), String> {
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let origin = window.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
-    let physical = rects.iter().map(|r| overlay::to_physical(r, scale, origin)).collect();
-    overlay::update_interactive_rects(&state, physical);
+    if let Ok(mut g) = state.css_rects.lock() {
+        *g = rects;
+    }
+    overlay::reproject_rects(&window, &state);
     Ok(())
 }
 

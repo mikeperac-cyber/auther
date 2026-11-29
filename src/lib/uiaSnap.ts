@@ -1,6 +1,7 @@
 import type { NormalizedPoint, UiaElementSummary } from '../types';
 import { rectCenterNorm } from './notepadSteps';
 
+const MAX_TARGET_AREA = 20000; // 2% of the 1000x1000 space
 const CONTAINERS = new Set(['Pane', 'Window', 'Document', 'Group']);
 
 /** Snaps a model-chosen point to the real control it meant: smallest containing control, else nearest within maxDist. */
@@ -13,6 +14,8 @@ export function snapPointToUia(
   const inside = targets
     .filter((e) => p.x >= e.rect.x && p.x <= e.rect.x + e.rect.w && p.y >= e.rect.y && p.y <= e.rect.y + e.rect.h)
     .sort((a, b) => a.rect.w * a.rect.h - b.rect.w * b.rect.h)[0];
+  // A big control (list, tree, editor) is a region, not a target: its center is the wrong spot.
+  if (inside && inside.rect.w * inside.rect.h > MAX_TARGET_AREA) return { point: p };
   if (inside) return { point: rectCenterNorm(inside.rect), element: inside };
   let best: UiaElementSummary | undefined;
   let bestD = maxDist;
