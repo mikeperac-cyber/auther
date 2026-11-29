@@ -406,6 +406,14 @@ mod tests {
     }
 
     #[test]
+    fn secret_round_trips_through_credential_manager() {
+        save_secret("selftest:roundtrip", "sk-test-123").unwrap();
+        assert_eq!(get_api_key("selftest:roundtrip").as_deref(), Some("sk-test-123"));
+        save_secret("selftest:roundtrip", "").unwrap();
+        assert_eq!(get_api_key("selftest:roundtrip"), None);
+    }
+
+    #[test]
     fn cancel_only_marks_live_turns_and_guard_cleans_up() {
         cancel_turn("ghost".into());
         assert!(!is_cancelled("ghost"));

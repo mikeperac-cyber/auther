@@ -1,3 +1,4 @@
+import { connectProfile } from '../lib/providerConnect';
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
@@ -46,6 +47,11 @@ const PRESET_TEMPLATES: Array<{ label: string; kind: ProviderKind; baseUrl: stri
   { label: 'Groq', kind: 'custom', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
   { label: 'DeepSeek', kind: 'custom', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
   { label: 'OpenAI', kind: 'custom', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { label: 'Google Gemini', kind: 'custom', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  { label: 'Anthropic Claude', kind: 'custom', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5' },
+  { label: 'Mistral', kind: 'custom', baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-small-latest' },
+  { label: 'xAI Grok', kind: 'custom', baseUrl: 'https://api.x.ai/v1', model: 'grok-4' },
+  { label: 'GitHub Models', kind: 'custom', baseUrl: 'https://models.github.ai/inference', model: 'openai/gpt-4o-mini' },
 ];
 
 export function SettingsModal({
@@ -136,6 +142,24 @@ export function SettingsModal({
     setDraftProfiles(next);
     setSelectedId(nextActive);
     onSaveProfiles(next, nextActive);
+  };
+
+  const [connectStatus, setConnectStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const handleConnect = async () => {
+    if (!activeProfile) return;
+    setConnecting(true);
+    setConnectStatus(null);
+    const res = await connectProfile(activeProfile);
+    const updated = draftProfiles.map((p) => (p.id === res.profile.id ? res.profile : p));
+    setDraftProfiles(updated);
+    onSaveProfiles(updated, res.ok ? res.profile.id : selectedId); // a working provider becomes the active one
+    setConnectStatus(
+      res.ok
+        ? { ok: true, text: `Connected. Using ${res.profile.selectedModel}.` }
+        : { ok: false, text: 'error' in res ? res.error : '' }
+    );
+    setConnecting(false);
   };
 
   const handleRefreshModels = async () => {
@@ -496,7 +520,7 @@ export function SettingsModal({
 
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <label className="block">
-                          <span className="text-xs font-medium text-slate-300">API Key (Optional for local)</span>
+                          <span className="text-xs font-medium text-slate-300">API Key (paste, then Connect & test)</span>
                           <input
                             type="password"
                             value={activeProfile.apiKey ?? ''}
@@ -531,6 +555,14 @@ export function SettingsModal({
                           </div>
                           <button
                             type="button"
+                            onClick={handleConnect}
+                            disabled={connecting}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            <span>{connecting ? 'Testing…' : 'Connect & test'}</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={handleRefreshModels}
                             disabled={refreshingModels}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
@@ -540,6 +572,14 @@ export function SettingsModal({
                           </button>
                         </div>
 
+                    {connectStatus && (
+                      <p
+                        role="status"
+                        className={`mt-2 rounded-md border px-3 py-1.5 text-xs ${connectStatus.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/30 bg-rose-500/10 text-rose-300'}`}
+                      >
+                        {connectStatus.text}
+                      </p>
+                    )}
                     {modelError && (
                       <p className="mt-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
                         {modelError}

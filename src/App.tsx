@@ -2293,8 +2293,9 @@ export default function App() {
             },
             onError: (err) => {
               setThinking(false);
-              setAssistantReply(`Provider error: ${err}`);
-              showLiveCaption({ mode: 'speaking', assistantText: `Provider error: ${err}` });
+              const hint = `${activeProfile.name} failed: ${err}. Open Settings → Providers, paste a key and press Connect & test.`;
+              setAssistantReply(hint);
+              showLiveCaption({ mode: 'speaking', assistantText: hint });
               scheduleCaptionFade(5000);
             },
           },
