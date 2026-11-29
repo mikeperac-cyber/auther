@@ -208,23 +208,37 @@ pub fn build_chat_payload(
     payload
 }
 
-static CANCELLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// turn_id -> cancelled flag, present only while the turn is streaming.
+static TURNS: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn cancel_turn(turn_id: String) {
-    if let Ok(mut c) = CANCELLED.lock() {
-        c.push(turn_id);
+    if let Ok(mut t) = TURNS.lock() {
+        for e in t.iter_mut().filter(|e| e.0 == turn_id) {
+            e.1 = true;
+        }
     }
 }
 
-fn take_cancelled(turn_id: &str) -> bool {
-    CANCELLED
-        .lock()
-        .map(|mut c| {
-            let hit = c.iter().any(|t| t == turn_id);
-            c.retain(|t| t != turn_id);
-            hit
-        })
-        .unwrap_or(false)
+fn is_cancelled(turn_id: &str) -> bool {
+    TURNS.lock().map(|t| t.iter().any(|e| e.0 == turn_id && e.1)).unwrap_or(false)
+}
+
+/// Removes the turn from TURNS on every exit path, so cancels never leak.
+struct TurnGuard(String);
+impl TurnGuard {
+    fn new(id: &str) -> Self {
+        if let Ok(mut t) = TURNS.lock() {
+            t.push((id.to_string(), false));
+        }
+        TurnGuard(id.to_string())
+    }
+}
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut t) = TURNS.lock() {
+            t.retain(|e| e.0 != self.0);
+        }
+    }
 }
 
 pub fn save_secret(key_id: &str, value: &str) -> Result<(), String> {
@@ -246,6 +260,7 @@ pub async fn stream_chat_turn(app: AppHandle, req: ChatTurnRequest) -> Result<St
     let api_key = get_api_key(&profile.id);
     let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
 
+    let _guard = TurnGuard::new(&req.turn_id);
     let payload = build_chat_payload(&profile, &req.messages, req.tools.clone());
 
     let client = reqwest::Client::new();
@@ -273,10 +288,16 @@ pub async fn stream_chat_turn(app: AppHandle, req: ChatTurnRequest) -> Result<St
     let mut xml_buf = String::new();
     let mut native_tool_acc: HashMap<usize, (String, String, String)> = HashMap::new();
 
-    while let Some(chunk) = stream.next().await {
-        if take_cancelled(&req.turn_id) {
+    loop {
+        // Poll with a timeout so a cancel lands promptly even when the stream stalls.
+        if is_cancelled(&req.turn_id) {
             return Ok(req.turn_id);
         }
+        let chunk = match tokio::time::timeout(std::time::Duration::from_millis(250), stream.next()).await {
+            Err(_) => continue,
+            Ok(None) => break,
+            Ok(Some(c)) => c,
+        };
         let bytes = chunk.map_err(|e| format!("Stream read error: {e}"))?;
         sse_buf.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -382,6 +403,18 @@ mod tests {
             "customHeaders":{},"selectedModel":"m","availableModels":[],
             "capabilities":{"vision":true,"nativeTools":true,"compactPrompt":false},
             "maxImageEdge":1280,"realtimeWsEnabled":false}"#).unwrap()
+    }
+
+    #[test]
+    fn cancel_only_marks_live_turns_and_guard_cleans_up() {
+        cancel_turn("ghost".into());
+        assert!(!is_cancelled("ghost"));
+        {
+            let _g = TurnGuard::new("t1");
+            cancel_turn("t1".into());
+            assert!(is_cancelled("t1"));
+        }
+        assert!(!is_cancelled("t1"));
     }
 
     #[test]

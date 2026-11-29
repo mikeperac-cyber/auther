@@ -74,7 +74,11 @@ export function useGuidedTask(deps: Deps) {
         uiaElements: depsRef.current.getUia(),
       });
       const controls = ctx.uiaElements.map((u) => `${u.name} (${u.controlType}) @${Math.round(u.rect.x)},${Math.round(u.rect.y)}`).join('; ');
-      const system = `You are checking a live walkthrough. Goal: "${s.goal}". Step ${s.stepIndex + 1} asked the user to: "${s.step.instruction}". Look at the screenshot and call report_guide_step exactly once: status "done" with next_step (instruction, target {x,y} in 0-1000, target_label) if the step is complete, "goal_complete" if the whole goal is achieved, "not_yet" if not done (feedback = a short hint), or "stuck" if the user seems lost. Visible controls: ${controls}`;
+      const system = `You are checking a live walkthrough. Goal: "${s.goal}". Step ${s.stepIndex + 1} asked the user to: "${s.step.instruction}". Look at the screenshot and call report_guide_step exactly once: status "done" with next_step (instruction, target {x,y} in 0-1000, target_label) if the step is complete, "goal_complete" if the whole goal is achieved, "not_yet" if not done (feedback = a short hint), or "stuck" if the user seems lost. Visible controls: ${controls}${
+        profile.capabilities.nativeTools && !profile.capabilities.compactPrompt
+          ? ''
+          : ' Reply ONLY with: <tool_call>{"name":"report_guide_step","arguments":{"status":"...","feedback":"...","next_step":{"instruction":"...","target":{"x":0,"y":0},"target_label":"..."}}}</tool_call>'
+      }`;
       let reported = false;
       await new Promise<void>((resolve) =>
         streamAssistantChat({
@@ -111,8 +115,12 @@ export function useGuidedTask(deps: Deps) {
     }
   };
 
+  const startSeq = useRef(0);
   const start = useCallback(async (goal: string, first: GuideStep) => {
-    stateRef.current = startGuide(goal, first, await readSig(), Date.now());
+    const seq = ++startSeq.current;
+    const sig = await readSig();
+    if (seq !== startSeq.current) return; // abandoned (Esc) while reading the signature
+    stateRef.current = startGuide(goal, first, sig, Date.now());
     feedbackRef.current = '';
     setActive(true);
     showStep(first);
@@ -136,6 +144,9 @@ export function useGuidedTask(deps: Deps) {
     isActive: () => stateRef.current !== null,
     start,
     userDone: useCallback(() => dispatch({ type: 'user_done', now: Date.now() }), []),
-    abandon: useCallback(() => dispatch({ type: 'abandon' }), []),
+    abandon: useCallback(() => {
+      startSeq.current++;
+      dispatch({ type: 'abandon' });
+    }, []),
   };
 }

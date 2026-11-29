@@ -61,8 +61,13 @@ async fn fetch_models(profile_id: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn capture_screen_and_uia(max_edge: u32) -> Result<ScreenContextPayload, String> {
-    capture::capture_screen_and_uia(max_edge)
+fn capture_screen_and_uia(
+    state: State<'_, Arc<OverlayHitState>>,
+    max_edge: u32,
+) -> Result<ScreenContextPayload, String> {
+    // Same monitor the overlay sits on, so screenshot coords match the drawing surface.
+    let overlay = state.monitor_rect.lock().ok().and_then(|m| *m);
+    capture::capture_screen_and_uia(max_edge, overlay)
 }
 
 #[tauri::command]

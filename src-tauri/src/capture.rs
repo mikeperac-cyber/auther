@@ -5,12 +5,12 @@ use image::{imageops::FilterType, DynamicImage};
 use std::io::Cursor;
 use xcap::Monitor;
 
-pub fn capture_screen_and_uia(max_edge: u32) -> Result<ScreenContextPayload, String> {
+pub fn capture_screen_and_uia(max_edge: u32, overlay: Option<(i32, i32, u32, u32)>) -> Result<ScreenContextPayload, String> {
     let monitors = Monitor::all().map_err(|e| format!("Monitor enumeration failed: {e}"))?;
     let rects: Vec<_> = monitors.iter().map(|m| (m.x(), m.y(), m.width(), m.height())).collect();
     let primary = monitors
         .into_iter()
-        .nth(pick_monitor(cursor_px(), &rects))
+        .nth(overlay.and_then(|o| rects.iter().position(|r| *r == o)).unwrap_or_else(|| pick_monitor(cursor_px(), &rects)))
         .ok_or_else(|| "No monitors detected".to_string())?;
 
     let origin_x = primary.x();
