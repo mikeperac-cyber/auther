@@ -7,6 +7,30 @@ use tauri::{AppHandle, Manager};
 pub struct OverlayHitState {
     pub interactive_rects: Mutex<Vec<PixelRect>>,
     pub is_transparent: Mutex<bool>,
+    /// Physical rect of the monitor the overlay currently covers.
+    pub monitor_rect: Mutex<Option<(i32, i32, u32, u32)>>,
+}
+
+/// DOM rects arrive in CSS px relative to the overlay; hit-testing needs physical screen px.
+pub fn to_physical(r: &PixelRect, scale: f64, origin: (i32, i32)) -> PixelRect {
+    PixelRect {
+        x: origin.0 + (r.x as f64 * scale).round() as i32,
+        y: origin.1 + (r.y as f64 * scale).round() as i32,
+        w: (r.w as f64 * scale).round() as i32,
+        h: (r.h as f64 * scale).round() as i32,
+    }
+}
+
+/// Moves the overlay onto the monitor under the cursor (called on wake).
+pub fn follow_cursor_monitor(app: &AppHandle, state: &OverlayHitState) {
+    let Some(rect) = crate::capture::monitor_under_cursor() else { return };
+    if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.set_position(tauri::PhysicalPosition::new(rect.0, rect.1));
+        let _ = w.set_size(tauri::PhysicalSize::new(rect.2, rect.3));
+    }
+    if let Ok(mut m) = state.monitor_rect.lock() {
+        *m = Some(rect);
+    }
 }
 
 pub fn update_interactive_rects(state: &Arc<OverlayHitState>, rects: Vec<PixelRect>) {
@@ -57,10 +81,14 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
 
                 if pt.x != last_pt.x || pt.y != last_pt.y {
                     last_pt = pt;
-                    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f64;
-                    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f64;
-                    let nx = ((pt.x as f64 / screen_w) * 1000.0).clamp(0.0, 1000.0);
-                    let ny = ((pt.y as f64 / screen_h) * 1000.0).clamp(0.0, 1000.0);
+                    let (ox, oy, w, h) = state.monitor_rect.lock().ok().and_then(|m| *m).unwrap_or((
+                        0,
+                        0,
+                        unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as u32,
+                        unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as u32,
+                    ));
+                    let n = crate::capture::to_norm(pt.x, pt.y, (ox, oy), (w, h));
+                    let (nx, ny) = (n.x, n.y);
                     let _ = app_handle.emit(
                         "aether://os-cursor-move",
                         serde_json::json!({ "x": nx, "y": ny }),
@@ -100,6 +128,19 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_rect_to_physical_at_150_percent_on_left_monitor() {
+        let r = to_physical(&PixelRect { x: 10, y: 20, w: 100, h: 50 }, 1.5, (-2880, 0));
+        assert_eq!((r.x, r.y, r.w, r.h), (-2865, 30, 150, 75));
+        let same = to_physical(&PixelRect { x: 10, y: 20, w: 100, h: 50 }, 1.0, (0, 0));
+        assert_eq!((same.x, same.y, same.w, same.h), (10, 20, 100, 50));
     }
 }
 

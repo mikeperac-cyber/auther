@@ -15,14 +15,14 @@ pub fn collect_top_controls(
         Err(_) => return ("Desktop".to_string(), Vec::new()),
     };
 
-    let focused: Option<UIElement> = automation
-        .get_focused_element()
-        .ok()
-        .or_else(|| automation.get_root_element().ok());
-
-    let root = match focused {
-        Some(el) => el,
-        None => return ("Desktop".to_string(), Vec::new()),
+    // Walk the foreground window, not the focused leaf (a leaf has no useful descendants).
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let root: UIElement = match automation
+        .element_from_handle(uiautomation::types::Handle::from(fg.0 as isize))
+        .or_else(|_| automation.get_root_element())
+    {
+        Ok(el) => el,
+        Err(_) => return ("Desktop".to_string(), Vec::new()),
     };
 
     let active_title = root.get_name().unwrap_or_else(|_| "Active Window".to_string());
@@ -40,6 +40,7 @@ pub fn collect_top_controls(
             let is_interactive = matches!(
                 ctype.as_str(),
                 "Button" | "Edit" | "Hyperlink" | "MenuItem" | "TabItem" | "CheckBox" | "ComboBox"
+                    | "ListItem" | "TreeItem"
             );
             if name.is_empty() && !is_interactive {
                 continue;
@@ -72,18 +73,7 @@ pub fn collect_top_controls(
         }
     }
 
-    // Sort by proximity to cursor and cap at 40 interactive controls for fast local LLM inference
-    collected.sort_by(|a, b| {
-        let ax = a.rect.x + a.rect.w * 0.5;
-        let ay = a.rect.y + a.rect.h * 0.5;
-        let bx = b.rect.x + b.rect.w * 0.5;
-        let by = b.rect.y + b.rect.h * 0.5;
-        let da = (ax - cursor_norm.x).powi(2) + (ay - cursor_norm.y).powi(2);
-        let db = (bx - cursor_norm.x).powi(2) + (by - cursor_norm.y).powi(2);
-        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    collected.truncate(40);
-
+    let collected = rank_controls(collected, cursor_norm, 40);
     (active_title, collected)
 }
 
@@ -96,4 +86,39 @@ pub fn collect_top_controls(
     _cursor_norm: &NormalizedPoint,
 ) -> (String, Vec<UiaElementSummary>) {
     ("Desktop".to_string(), Vec::new())
+}
+
+/// Nearest-to-cursor first (by rect center), capped for small local models.
+pub fn rank_controls(
+    mut all: Vec<UiaElementSummary>,
+    cursor: &NormalizedPoint,
+    limit: usize,
+) -> Vec<UiaElementSummary> {
+    let dist = |e: &UiaElementSummary| {
+        (e.rect.x + e.rect.w * 0.5 - cursor.x).powi(2) + (e.rect.y + e.rect.h * 0.5 - cursor.y).powi(2)
+    };
+    all.sort_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal));
+    all.truncate(limit);
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::NormalizedRect;
+
+    #[test]
+    fn ranks_nearest_first_and_caps() {
+        let els: Vec<_> = (0..50)
+            .map(|i| UiaElementSummary {
+                id: format!("e{i}"),
+                name: String::new(),
+                control_type: "Button".into(),
+                rect: NormalizedRect { x: i as f64 * 10.0, y: 0.0, w: 10.0, h: 10.0 },
+            })
+            .collect();
+        let out = rank_controls(els, &NormalizedPoint { x: 255.0, y: 5.0 }, 40);
+        assert_eq!(out.len(), 40);
+        assert_eq!(out[0].id, "e25");
+    }
 }

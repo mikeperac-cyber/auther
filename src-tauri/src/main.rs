@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, State,
+    AppHandle, Emitter, Manager, State,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -143,10 +143,14 @@ fn save_secret(key_id: String, value: String) -> Result<(), String> {
 
 #[tauri::command]
 fn set_overlay_interactive_rects(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<OverlayHitState>>,
     rects: Vec<PixelRect>,
 ) -> Result<(), String> {
-    overlay::update_interactive_rects(&state, rects);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let origin = window.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+    let physical = rects.iter().map(|r| overlay::to_physical(r, scale, origin)).collect();
+    overlay::update_interactive_rects(&state, physical);
     Ok(())
 }
 
@@ -218,6 +222,7 @@ fn main() {
             let gs = app.global_shortcut();
             let _ = gs.on_shortcut(alt_space, |app, _s, event| {
                 if event.state == ShortcutState::Pressed {
+                    overlay::follow_cursor_monitor(app, &app.state::<Arc<OverlayHitState>>());
                     let _ = app.emit("aether://hotkey-wake", serde_json::json!({ "mode": "voice" }));
                 }
             });
