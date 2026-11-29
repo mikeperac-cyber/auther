@@ -1,4 +1,5 @@
 import type { AudioConfig } from '../types';
+import { invokeTauri, isTauriRuntime } from './runtimeBridge';
 
 let currentAudioCtx: AudioContext | null = null;
 let currentAudioElement: HTMLAudioElement | null = null;
@@ -155,7 +156,21 @@ export async function speakText(
   }
   stopAllSpeech();
 
-  if (config.ttsMode === 'gemini') {
+  if (isTauriRuntime() && config.ttsMode === 'openai_compat' && config.ttsBaseUrl.trim()) {
+    try {
+      const b64 = await invokeTauri<string | null>('speak_tts', {
+        profileId: 'audio:tts',
+        text: clean.slice(0, 1200),
+        audioConfig: config,
+      });
+      if (b64) {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        if (await playAudioBlob(new Blob([bytes], { type: 'audio/mpeg' }), callbacks)) return;
+      }
+    } catch {
+      // Fall back to Web Speech below
+    }
+  } else if (!isTauriRuntime() && config.ttsMode === 'gemini') {
     try {
       const resp = await fetch('/api/gemini/tts', {
         method: 'POST',
@@ -175,7 +190,7 @@ export async function speakText(
     }
   }
 
-  if (config.ttsMode === 'openai_compat' && config.ttsBaseUrl.trim()) {
+  if (!isTauriRuntime() && config.ttsMode === 'openai_compat' && config.ttsBaseUrl.trim()) {
     try {
       const resp = await fetch('/api/audio/speech', {
         method: 'POST',
@@ -271,7 +286,9 @@ export async function startVoiceCapture(options: {
   const chunks: Blob[] = [];
   let latestWebSpeechText = '';
 
+  // Native always records and lets Rust transcribe (or explain that STT isn't set up).
   const usesBackendStt =
+    isTauriRuntime() ||
     audioConfig.sttMode === 'gemini' ||
     (audioConfig.sttMode === 'openai_compat' && Boolean(audioConfig.sttBaseUrl.trim()));
 
@@ -393,7 +410,15 @@ export async function startVoiceCapture(options: {
               const blob = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
               if (blob.size >= 400) {
                 const audioBase64 = await blobToBase64(blob);
-                if (audioConfig.sttMode === 'gemini') {
+                if (isTauriRuntime()) {
+                  const text = await invokeTauri<string>('transcribe_audio', {
+                    profileId: 'audio:stt',
+                    audioBase64,
+                    audioConfig,
+                  });
+                  if (text.trim()) onTranscript(text.trim(), true);
+                  return;
+                } else if (audioConfig.sttMode === 'gemini') {
                   const resp = await fetch('/api/gemini/transcribe', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },

@@ -2,6 +2,8 @@ use crate::types::AudioConfig;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::multipart::{Form, Part};
 
+pub const STT_NOT_CONFIGURED: &str = "Speech-to-text isn't set up. Choose an OpenAI-compatible STT (OpenAI, Groq, or a local faster-whisper server) in Settings → Voice.";
+
 pub async fn transcribe_audio(
     audio_base64: String,
     audio_config: AudioConfig,
@@ -17,8 +19,8 @@ pub async fn transcribe_audio(
             audio_config.stt_base_url.trim_end_matches('/')
         );
         let part = Part::bytes(bytes)
-            .file_name("voice.wav")
-            .mime_str("audio/wav")
+            .file_name("voice.webm") // MediaRecorder output
+            .mime_str("audio/webm")
             .map_err(|e| format!("Multipart error: {e}"))?;
 
         let form = Form::new()
@@ -46,24 +48,16 @@ pub async fn transcribe_audio(
         return Ok(json["text"].as_str().unwrap_or("").to_string());
     }
 
-    // Native Windows Speech Recognition offline fallback
-    #[cfg(windows)]
-    {
-        return Ok(String::new());
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(String::new())
-    }
+    Err(STT_NOT_CONFIGURED.to_string())
 }
 
 pub async fn speak_tts(
     text: String,
     audio_config: AudioConfig,
     api_key: Option<String>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if text.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     if audio_config.tts_mode == "openai_compat" && !audio_config.tts_base_url.trim().is_empty() {
@@ -90,26 +84,37 @@ pub async fn speak_tts(
         if !resp.status().is_success() {
             return Err(format!("TTS HTTP {}", resp.status()));
         }
-        let _audio_bytes = resp
+        let audio_bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("TTS byte read failed: {e}"))?;
-        return Ok(());
+        return Ok(Some(BASE64.encode(audio_bytes)));
     }
 
-    // Native Windows SAPI / WinRT SpeechSynthesizer fallback
-    #[cfg(windows)]
-    {
-        use std::process::Command;
-        let sanitized = text.replace('\'', "''");
-        let ps = format!(
-            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak('{}')",
-            sanitized
-        );
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps])
-            .spawn();
+    // Other modes speak via the WebView's speechSynthesis, which Esc can cancel.
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(stt: &str, tts: &str) -> AudioConfig {
+        serde_json::from_value(serde_json::json!({
+            "sttMode": stt, "sttBaseUrl": "", "sttModel": "", "ttsMode": tts,
+            "ttsBaseUrl": "", "ttsModel": "", "ttsVoice": "", "realtimeWsEnabled": false
+        }))
+        .unwrap()
     }
 
-    Ok(())
+    #[tokio::test]
+    async fn stt_not_configured_is_an_error() {
+        let r = transcribe_audio(String::new(), cfg("gemini", "native"), None).await;
+        assert_eq!(r, Err(STT_NOT_CONFIGURED.to_string()));
+    }
+
+    #[tokio::test]
+    async fn non_http_tts_returns_none() {
+        assert_eq!(speak_tts("hi".into(), cfg("native", "native"), None).await, Ok(None));
+    }
 }

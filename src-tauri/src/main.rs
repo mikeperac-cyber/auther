@@ -110,6 +110,27 @@ async fn execute_tool_call(
 }
 
 #[tauri::command]
+fn set_escape_hotkey(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let esc = Shortcut::new(None, Code::Escape);
+    if !enabled {
+        if gs.is_registered(esc) {
+            gs.unregister(esc).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    if gs.is_registered(esc) {
+        return Ok(());
+    }
+    gs.on_shortcut(esc, |app, _s, event| {
+        if event.state == ShortcutState::Pressed {
+            let _ = app.emit("aether://hotkey-escape", serde_json::json!({}));
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn cancel_chat_turn(turn_id: String) -> Result<(), String> {
     llm_router::cancel_turn(turn_id);
     Ok(())
@@ -140,7 +161,7 @@ async fn speak_tts(
     profile_id: String,
     text: String,
     audio_config: AudioConfig,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let api_key = llm_router::get_api_key(&profile_id);
     audio::speak_tts(text, audio_config, api_key).await
 }
@@ -190,10 +211,9 @@ fn main() {
                 })
                 .build(app)?;
 
-            // Register Global Shortcuts: Alt+Space, Alt+S, Esc
+            // Register Global Shortcuts: Alt+Space, Alt+S (Esc only while active: set_escape_hotkey)
             let alt_space = Shortcut::new(Some(Modifiers::ALT), Code::Space);
             let alt_s = Shortcut::new(Some(Modifiers::ALT), Code::KeyS);
-            let esc = Shortcut::new(None, Code::Escape);
 
             let gs = app.global_shortcut();
             let _ = gs.on_shortcut(alt_space, |app, _s, event| {
@@ -204,11 +224,6 @@ fn main() {
             let _ = gs.on_shortcut(alt_s, |app, _s, event| {
                 if event.state == ShortcutState::Pressed {
                     let _ = app.emit("aether://hotkey-screen-share-toggle", serde_json::json!({}));
-                }
-            });
-            let _ = gs.on_shortcut(esc, |app, _s, event| {
-                if event.state == ShortcutState::Pressed {
-                    let _ = app.emit("aether://hotkey-escape", serde_json::json!({}));
                 }
             });
 
@@ -223,6 +238,7 @@ fn main() {
             capture_screen_and_uia,
             stream_chat_turn,
             cancel_chat_turn,
+            set_escape_hotkey,
             save_secret,
             execute_tool_call,
             set_overlay_interactive_rects,

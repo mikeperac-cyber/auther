@@ -23,6 +23,7 @@ import {
   syncInteractiveRects,
 } from './lib/runtimeBridge';
 import { syncProfilesToNative } from './lib/nativeChat';
+import { shouldCaptureEscape } from './lib/escapeScope';
 import {
   OPENAI_TOOLS_SCHEMA,
   buildSystemPrompt,
@@ -442,6 +443,17 @@ export default function App() {
       .then((saved) => localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(saved)))
       .catch((err) => setAssistantReply(`Saving provider failed: ${String(err)}`));
   };
+
+  const escapeWanted = shouldCaptureEscape({
+    captionMode: voiceCaption?.mode ?? null,
+    listening,
+    thinking,
+    guideActive: false,
+    drawingCount: annotations.length,
+  });
+  useEffect(() => {
+    if (isTauri) void invokeTauri('set_escape_hotkey', { enabled: escapeWanted }).catch(() => {});
+  }, [isTauri, escapeWanted]);
 
   const registerInteractiveBounds = useCallback((id: string, rect: PixelRect | null) => {
     if (rect) {
@@ -3538,7 +3550,16 @@ export default function App() {
         }}
         onSaveAudio={(nextAudio) => {
           setAudioConfig(nextAudio);
-          localStorage.setItem(STORAGE_AUDIO_KEY, JSON.stringify(nextAudio));
+          if (isTauri) {
+            // Native: voice keys live in Credential Manager.
+            const stored = { ...nextAudio, ttsApiKey: '', sttApiKey: '' };
+            void Promise.all([
+              nextAudio.ttsApiKey?.trim() && invokeTauri('save_secret', { keyId: 'audio:tts', value: nextAudio.ttsApiKey }),
+              nextAudio.sttApiKey?.trim() && invokeTauri('save_secret', { keyId: 'audio:stt', value: nextAudio.sttApiKey }),
+            ]).then(() => localStorage.setItem(STORAGE_AUDIO_KEY, JSON.stringify(stored)));
+          } else {
+            localStorage.setItem(STORAGE_AUDIO_KEY, JSON.stringify(nextAudio));
+          }
         }}
         onSaveSafety={(nextMode) => {
           setSafetyMode(nextMode);
