@@ -60,7 +60,7 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
     use tauri::Emitter;
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SM_CXSCREEN,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, SetWindowLongW, GWL_EXSTYLE, SM_CXSCREEN,
         SM_CYSCREEN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
@@ -87,6 +87,8 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
             // HWND isn't Send; rebuild it inside the thread from the raw handle.
             let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
             let mut last_pt = POINT { x: -1, y: -1 };
+            let debug = std::env::var_os("AETHER_DEBUG_HIT").is_some();
+            let mut tick: u64 = 0;
             loop {
                 std::thread::sleep(Duration::from_millis(22));
                 let mut pt = POINT { x: 0, y: 0 };
@@ -127,6 +129,20 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
                     .unwrap_or(false);
 
                 let want_transparent = !hit;
+                tick += 1;
+                if debug && tick % 45 == 0 {
+                    unsafe {
+                        let mut r = windows::Win32::Foundation::RECT::default();
+                        let _ = GetWindowRect(hwnd, &mut r);
+                        eprintln!(
+                            "tick: cursor=({},{}) hit={hit} forced={forced_through} want_transparent={want_transparent} style_transparent={} overlay_is_foreground={} rect=({},{},{},{})",
+                            pt.x, pt.y,
+                            GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0,
+                            GetForegroundWindow() == hwnd,
+                            r.left, r.top, r.right, r.bottom
+                        );
+                    }
+                }
                 // Read the real style every tick: moving/showing the window can reset it behind our back,
                 // which left the overlay swallowing clicks while a cached flag said "transparent".
                 unsafe {
