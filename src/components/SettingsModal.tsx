@@ -44,7 +44,7 @@ const PRESET_TEMPLATES: Array<{ label: string; kind: ProviderKind; baseUrl: stri
   { label: 'LM Studio', kind: 'lmstudio', baseUrl: 'http://localhost:1234/v1', model: 'local-model' },
   { label: 'Bionic / llama.cpp', kind: 'bionic', baseUrl: 'http://localhost:8080/v1', model: 'default' },
   { label: 'OpenRouter', kind: 'custom', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
-  { label: 'Groq', kind: 'custom', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+  { label: 'Groq', kind: 'custom', baseUrl: 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
   { label: 'DeepSeek', kind: 'custom', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
   { label: 'OpenAI', kind: 'custom', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { label: 'Google Gemini', kind: 'custom', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
