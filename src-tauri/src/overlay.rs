@@ -11,6 +11,8 @@ pub struct OverlayHitState {
     pub monitor_rect: Mutex<Option<(i32, i32, u32, u32)>>,
     /// Last rects from the frontend in CSS px, re-projected whenever the overlay moves.
     pub css_rects: Mutex<Vec<PixelRect>>,
+    /// While set, the overlay stays click-through even over its own panels (so injected clicks reach other apps).
+    pub through_until: Mutex<Option<std::time::Instant>>,
 }
 
 pub fn reproject_rects(window: &tauri::WebviewWindow, state: &OverlayHitState) {
@@ -109,7 +111,12 @@ pub fn configure_overlay_window(app: &AppHandle, state: Arc<OverlayHitState>) {
                     );
                 }
 
-                let hit = state
+                let forced_through = state
+                    .through_until
+                    .lock()
+                    .map(|g| g.map_or(false, |t| std::time::Instant::now() < t))
+                    .unwrap_or(false);
+                let hit = !forced_through && state
                     .interactive_rects
                     .lock()
                     .map(|rects| {

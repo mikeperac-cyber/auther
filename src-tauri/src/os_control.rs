@@ -127,68 +127,50 @@ pub fn click_ui_element(app: &AppHandle, args_json: &str) -> Result<ToolResult, 
 
     #[cfg(windows)]
     {
+        use crate::overlay::OverlayHitState;
+        use std::sync::Arc;
+        use tauri::Manager;
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-            MOUSEINPUT,
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
         };
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN};
 
-        let abs_x = ((nx / 1000.0) * 65535.0) as i32;
-        let abs_y = ((ny / 1000.0) * 65535.0) as i32;
+        // Coordinates are relative to the monitor the overlay covers; pixels = origin + n/1000 * size.
+        let state = app.state::<Arc<OverlayHitState>>();
+        let (ox, oy, w, h) = state.monitor_rect.lock().ok().and_then(|m| *m).unwrap_or((
+            0,
+            0,
+            unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as u32,
+            unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as u32,
+        ));
+        let px = ox + ((nx / 1000.0) * w as f64).round() as i32;
+        let py = oy + ((ny / 1000.0) * h as f64).round() as i32;
+
+        // The overlay must be click-through at the target, or the click lands on our own panels.
+        if let Ok(mut t) = state.through_until.lock() {
+            *t = Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+        }
+        unsafe {
+            let _ = SetCursorPos(px, py);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80)); // let the hit-test thread flip the window style
 
         let (down_flag, up_flag) = if button == "right" {
             (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
         } else {
             (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
         };
-
-        let mut inputs = vec![
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dx: abs_x,
-                        dy: abs_y,
-                        mouseData: 0,
-                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
+        let mk = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
             },
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dx: abs_x,
-                        dy: abs_y,
-                        mouseData: 0,
-                        dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dx: abs_x,
-                        dy: abs_y,
-                        mouseData: 0,
-                        dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-        ];
-
+        };
+        let mut inputs = vec![mk(down_flag), mk(up_flag)];
         if button == "double" {
-            inputs.push(inputs[1]);
-            inputs.push(inputs[2]);
+            inputs.extend([mk(down_flag), mk(up_flag)]);
         }
-
         unsafe {
             SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
         }
