@@ -439,7 +439,7 @@ export function SettingsModal({
               {/* Right Panel: Selected Profile Editor */}
               {activeProfile && (
                 <div className="space-y-4 lg:col-span-8">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs">
+                  {!isTauriRuntime() && (<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs">
                     <div className="flex items-center gap-2">
                       <span className="font-medium text-slate-200">
                         Built-in Server Gemini
@@ -464,7 +464,7 @@ export function SettingsModal({
                         className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-blue-600"
                       />
                     </label>
-                  </div>
+                  </div>)}
 
                   {activeProfile.kind === 'gemini' && !isTauriRuntime() ? (
                     <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
