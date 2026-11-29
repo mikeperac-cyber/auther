@@ -2,13 +2,37 @@ use crate::types::AudioConfig;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::multipart::{Form, Part};
 
-pub const STT_NOT_CONFIGURED: &str = "Speech-to-text isn't set up. Choose an OpenAI-compatible STT (OpenAI, Groq, or a local faster-whisper server) in Settings → Voice.";
+pub const STT_NOT_CONFIGURED: &str = "Speech-to-text isn't set up. Add a Google Gemini key in Settings → Providers (Connect & test), or choose an OpenAI-compatible STT in Settings → Voice.";
 
 pub async fn transcribe_audio(
     audio_base64: String,
     audio_config: AudioConfig,
     api_key: Option<String>,
 ) -> Result<String, String> {
+    // Gemini mode (and the default "native", which WebView2 can't do) transcribes WAV via Gemini chat.
+    if audio_config.stt_mode != "openai_compat" {
+        let key = api_key.filter(|k| !k.trim().is_empty()).ok_or(STT_NOT_CONFIGURED)?;
+        let body = serde_json::json!({
+            "model": "gemini-3.5-flash-lite",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "Transcribe this audio verbatim. Output only the transcript, or nothing if there is no speech."},
+                {"type": "input_audio", "input_audio": {"data": audio_base64, "format": "wav"}}
+            ]}]
+        });
+        let resp = reqwest::Client::new()
+            .post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+            .bearer_auth(key.trim())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("STT request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("STT HTTP {}", resp.status()));
+        }
+        let json: serde_json::Value = resp.json().await.map_err(|e| format!("STT response parse failed: {e}"))?;
+        return Ok(json["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string());
+    }
+
     let bytes = BASE64
         .decode(audio_base64)
         .map_err(|e| format!("Invalid audio base64: {e}"))?;

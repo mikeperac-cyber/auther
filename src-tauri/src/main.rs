@@ -187,7 +187,13 @@ async fn transcribe_audio(
     audio_base64: String,
     audio_config: AudioConfig,
 ) -> Result<String, String> {
-    let api_key = llm_router::get_api_key(&profile_id);
+    // Gemini/native STT reuses the key of any saved Gemini profile when no dedicated STT key is set.
+    let api_key = llm_router::get_api_key(&profile_id).filter(|k| !k.trim().is_empty()).or_else(|| {
+        llm_router::load_profiles()
+            .iter()
+            .filter(|p| p.base_url.contains("generativelanguage"))
+            .find_map(|p| llm_router::get_api_key(&p.id))
+    });
     audio::transcribe_audio(audio_base64, audio_config, api_key).await
 }
 
