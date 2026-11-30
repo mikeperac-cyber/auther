@@ -288,6 +288,7 @@ public sealed class ReviewFixesTests
     private sealed class FakeOverlay : IOverlayCanvas
     {
         public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) { }
+        public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) { }
         public void Clear() { }
         public void FlashClickTarget(NormalizedPoint p, string b = "left") { }
         public void SetInteractiveRects(IReadOnlyList<PixelRect> r) { }

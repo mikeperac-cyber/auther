@@ -122,6 +122,26 @@ public static class ScreenPenMath
         return (visible, new PenPose(tip.X, tip.Y, angle, isDown, pressure));
     }
 
+    /// <summary>Hand-drawn wavy underline: a sine-ish squiggle spanning (x1,y1)→(x2,y2).</summary>
+    public static IReadOnlyList<Vector2> BuildWavyUnderline(float x1, float y1, float x2, float y2, int segments = 28, int seed = 7)
+    {
+        var rng = new Random(seed);
+        var pts = new List<Vector2>(segments + 1);
+        var dir = new Vector2(x2 - x1, y2 - y1);
+        var len = MathF.Max(1f, dir.Length());
+        var perp = new Vector2(-dir.Y / len, dir.X / len);
+        var amp = Math.Clamp(len * 0.045f, 2.5f, 7f);
+        var phase = (float)rng.NextDouble() * MathF.PI * 2f;
+        for (var i = 0; i <= segments; i++)
+        {
+            var t = i / (float)segments;
+            var wave = MathF.Sin(t * MathF.PI * 2.2f + phase) * amp
+                     + MathF.Sin(t * MathF.PI * 5.1f + phase * 1.7f) * amp * 0.35f;
+            pts.Add(Vector2.Lerp(new Vector2(x1, y1), new Vector2(x2, y2), t) + perp * wave);
+        }
+        return pts;
+    }
+
     private static void AddWobblySegment(List<Vector2> pts, Vector2 a, Vector2 b, int steps, float amp, Random rng)
     {
         var dir = b - a;

@@ -272,6 +272,9 @@ public sealed partial class App : Application
         OneBrain.BeforeScreenCapture = HideOwnWindowsForCaptureAsync;
         OneBrain.AfterScreenCapture = ShowOwnWindowsAfterCaptureAsync;
 
+        // Speech-paced drawing programs: say-lines go through the same natural TTS path.
+        ToolExecutor.SpeakLineAsync = text => OneBrain.SpeakNaturallyAsync(text, ActiveProfile);
+
         // Spoken agent announcements (HeyClicky agent_announcements_voice_enabled parity).
         Jobs.JobUpdated += OnJobUpdatedForAnnouncement;
 

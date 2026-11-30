@@ -167,27 +167,39 @@ public sealed class DesktopToolExecutor
         return new ToolExecutionResult(req.CallId, req.ToolName, true, string.IsNullOrWhiteSpace(linesSummary) ? $"{header}\n(No text detected)" : $"{header}\n{linesSummary}");
     }
 
+    /// <summary>Speaks one narration line during a draw program (wired to OneBrain TTS by the host).</summary>
+    public Func<string, Task>? SpeakLineAsync { get; set; }
+
     private async Task<ToolExecutionResult> ExecuteDrawAsync(ToolCallRequest req, CancellationToken ct)
     {
         var display = _capture.GetPrimaryDisplay();
         var controls = _uia.GetInteractiveControls(display);
-        var elements = new List<DrawElement>();
 
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
         string? caption = doc.RootElement.TryGetProperty("caption", out var cap) ? cap.GetString() : null;
 
-        if (doc.RootElement.TryGetProperty("elements", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        async Task<List<DrawElement>> ParseElements(JsonElement arr)
         {
+            var elements = new List<DrawElement>();
             foreach (var item in arr.EnumerateArray())
             {
                 var typeStr = item.TryGetProperty("type", out var t) ? (t.GetString() ?? "pointer").ToLowerInvariant() : "pointer";
                 var kind = typeStr switch
                 {
                     "box" => DrawElementKind.Box,
+                    "rect" => DrawElementKind.Box,
                     "arrow" => DrawElementKind.Arrow,
                     "circle" => DrawElementKind.Circle,
                     "clear" => DrawElementKind.Clear,
-                    "highlight" => DrawElementKind.Highlight,
+                    "highlight" => DrawElementKind.Wash,
+                    "wash" => DrawElementKind.Wash,
+                    "text" => DrawElementKind.Text,
+                    "label" => DrawElementKind.Text,
+                    "num" => DrawElementKind.NumberBubble,
+                    "number" => DrawElementKind.NumberBubble,
+                    "step" => DrawElementKind.NumberBubble,
+                    "underline" => DrawElementKind.Underline,
+                    "spotlight" => DrawElementKind.Spotlight,
                     _ => DrawElementKind.Pointer
                 };
 
@@ -202,7 +214,7 @@ public sealed class DesktopToolExecutor
                     var foundRect = await _screenReader.FindTextBoundsAsync(tt.GetString()!, ct);
                     if (foundRect is { } r)
                     {
-                        if (kind is DrawElementKind.Box or DrawElementKind.Highlight)
+                        if (kind is DrawElementKind.Box or DrawElementKind.Wash or DrawElementKind.Highlight or DrawElementKind.Spotlight)
                         {
                             x = r.X;
                             y = r.Y;
@@ -216,7 +228,7 @@ public sealed class DesktopToolExecutor
                         }
                     }
                 }
-                else if (kind is DrawElementKind.Pointer or DrawElementKind.Circle)
+                else if (kind is DrawElementKind.Pointer or DrawElementKind.Circle or DrawElementKind.NumberBubble)
                 {
                     var snapped = UiaSnapper.SnapPoint(new NormalizedPoint(x, y), controls);
                     x = snapped.Point.X;
@@ -235,12 +247,52 @@ public sealed class DesktopToolExecutor
                     ToX = CoordinateMath.ClampNorm(ReadDouble(item, "to_x")),
                     ToY = CoordinateMath.ClampNorm(ReadDouble(item, "to_y")),
                     Radius = ReadDouble(item, "radius", 28),
-                    Label = item.TryGetProperty("label", out var l) ? l.GetString() : null,
-                    Color = item.TryGetProperty("color", out var c) ? c.GetString() ?? "#2563EB" : "#2563EB"
+                    Label = item.TryGetProperty("text", out var tx) ? tx.GetString()
+                        : item.TryGetProperty("label", out var l) ? l.GetString() : null,
+                    Color = item.TryGetProperty("color", out var c) ? c.GetString() ?? "#2563EB" : "#2563EB",
+                    FontSize = ReadDouble(item, "font_size", 22)
                 });
             }
+            return elements;
         }
 
+        // HeyClicky-style drawing program: ordered steps of { say, caption, elements, delay_ms }
+        // played with speech pacing; ink accumulates across steps.
+        if (doc.RootElement.TryGetProperty("steps", out var stepsEl) && stepsEl.ValueKind == JsonValueKind.Array)
+        {
+            var played = 0;
+            foreach (var step in stepsEl.EnumerateArray())
+            {
+                ct.ThrowIfCancellationRequested();
+                var say = step.TryGetProperty("say", out var sy) ? sy.GetString() : null;
+                var stepCaption = step.TryGetProperty("caption", out var sc) ? sc.GetString() : caption;
+                var stepElements = step.TryGetProperty("elements", out var se) && se.ValueKind == JsonValueKind.Array
+                    ? await ParseElements(se)
+                    : [];
+
+                if (stepElements.Count > 0)
+                    _overlay.AppendElements(stepElements, stepCaption);
+                else if (stepCaption is not null)
+                    _overlay.SetLiveCaption(stepCaption);
+
+                if (!string.IsNullOrWhiteSpace(say) && SpeakLineAsync is not null)
+                {
+                    try { await SpeakLineAsync(say.Trim()); } catch { }
+                }
+
+                var delayMs = (int)Math.Clamp(ReadDouble(step, "delay_ms", 0), 0, 5000);
+                if (delayMs > 0) await Task.Delay(delayMs, ct);
+                played++;
+            }
+
+            if (played == 0)
+                return new ToolExecutionResult(req.CallId, req.ToolName, false, "draw program had no steps.");
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Played {played}-step drawing program.");
+        }
+
+        var elements = doc.RootElement.TryGetProperty("elements", out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? await ParseElements(arr)
+            : [];
         _overlay.ShowElements(elements, caption);
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Rendered {elements.Count} pen-stroke element(s).");
     }

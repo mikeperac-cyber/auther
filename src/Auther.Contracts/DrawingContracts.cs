@@ -8,7 +8,17 @@ public enum DrawElementKind
     Circle,
     FreehandPath,
     Highlight,
-    Clear
+    Clear,
+    /// <summary>Handwritten-style text label drawn at (X,Y) with DirectWrite.</summary>
+    Text,
+    /// <summary>Filled highlight rectangle (translucent wash, not a stroke).</summary>
+    Wash,
+    /// <summary>Wavy hand-drawn underline spanning (X,Y,W).</summary>
+    Underline,
+    /// <summary>Numbered step badge: wobbly circle + digit label at (X,Y).</summary>
+    NumberBubble,
+    /// <summary>Spotlight: dims the whole display except the rect (X,Y,W,H).</summary>
+    Spotlight
 }
 
 public sealed record DrawElement
@@ -28,8 +38,19 @@ public sealed record DrawElement
     public string? Label { get; init; }
     public string Color { get; init; } = "#2563EB";
     public double StrokeWidth { get; init; } = 3.2;
+    /// <summary>Font size in pixels (scaled by display); used by Text and NumberBubble.</summary>
+    public double FontSize { get; init; } = 22;
+    /// <summary>HeyClicky-style pacing cue spoken while this mark draws (draw_program steps).</summary>
+    public string? Say { get; init; }
     public bool FollowScroll { get; init; } = true;
 }
+
+/// <summary>One step of a speech-paced drawing program: optional narration + marks.</summary>
+public sealed record DrawProgramStep(
+    string? Say,
+    string? Caption,
+    IReadOnlyList<DrawElement> Elements,
+    int DelayMs = 0);
 
 public readonly record struct PenPose(
     double ScreenX,
@@ -70,6 +91,8 @@ public interface IScreenScrollFollower : IDisposable
 public interface IOverlayCanvas : IDisposable
 {
     void ShowElements(IReadOnlyList<DrawElement> elements, string? liveCaption = null);
+    /// <summary>Append marks without clearing existing ink (speech-paced drawing programs).</summary>
+    void AppendElements(IReadOnlyList<DrawElement> elements, string? liveCaption = null);
     void Clear();
     void FlashClickTarget(NormalizedPoint point, string button = "left");
     void SetInteractiveRects(IReadOnlyList<PixelRect> rects);

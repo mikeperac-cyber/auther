@@ -43,6 +43,19 @@ public sealed class ScrollFollowController
         }
     }
 
+    /// <summary>Adds marks on top of existing ink without resetting their animation progress.</summary>
+    public void AppendMarks(IEnumerable<DrawElement> elements)
+    {
+        lock (_gate)
+        {
+            foreach (var el in elements)
+            {
+                if (el.Kind == DrawElementKind.Clear) continue;
+                _marks.Add(new TrackedOverlayMark { Element = el, Progress = 0.0, Opacity = 1.0 });
+            }
+        }
+    }
+
     public void Clear()
     {
         lock (_gate) _marks.Clear();
