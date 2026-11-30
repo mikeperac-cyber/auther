@@ -21,6 +21,9 @@ public sealed class BrowserBridgeServer : IBrowserBridge
     private WebSocket? _activeSocket;
     private Task? _acceptLoop;
 
+    /// <summary>Per-launch shared secret required on the WS handshake (?token=). Written to the user profile for Auther.BrowserHost.</summary>
+    public string AuthToken { get; } = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+
     public bool IsExtensionConnected => _activeSocket?.State == WebSocketState.Open;
 
     public BrowserBridgeServer(int port = DefaultPort)
@@ -34,6 +37,13 @@ public sealed class BrowserBridgeServer : IBrowserBridge
         _listener.Prefixes.Add($"http://127.0.0.1:{_port}/bridge/");
         _listener.Start();
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Auther");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "browser-bridge-token.txt"), AuthToken);
+        }
+        catch { }
     }
 
     public async Task<string> ExecuteAsync(string operation, string payloadJson, CancellationToken ct = default)
@@ -99,6 +109,15 @@ public sealed class BrowserBridgeServer : IBrowserBridge
                     ctx.Response.StatusCode = 200;
                     var status = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { connected = IsExtensionConnected }));
                     await ctx.Response.OutputStream.WriteAsync(status, ct);
+                    ctx.Response.Close();
+                    continue;
+                }
+
+                // Require the per-launch token so random local processes can't drive the browser.
+                var token = ctx.Request.QueryString["token"];
+                if (!string.Equals(token, AuthToken, StringComparison.Ordinal))
+                {
+                    ctx.Response.StatusCode = 403;
                     ctx.Response.Close();
                     continue;
                 }

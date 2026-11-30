@@ -113,6 +113,8 @@ public sealed class DesktopToolExecutor
             CanonicalTools.ReadScreenText => await ExecuteReadScreenAsync(request, ct),
             CanonicalTools.GuideTask => ExecuteGuideTask(request),
             CanonicalTools.ReportGuideStep => ExecuteReportGuideStep(request),
+            CanonicalTools.UpdatePlan => new ToolExecutionResult(request.CallId, request.ToolName, true,
+                "Plan updates are handled by the running job's plan tracker."),
             _ => new ToolExecutionResult(request.CallId, request.ToolName, false, $"Unknown tool '{request.ToolName}'.")
         };
     }

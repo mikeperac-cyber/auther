@@ -6,7 +6,9 @@ namespace Auther.Platform;
 public sealed record HotkeyEventArgs(string Action, bool IsKeyDown);
 
 /// <summary>
-/// Global low-level keyboard hook supporting Wake (Alt+Space), Dictation (Right Ctrl / Win+Alt),
+/// Global low-level keyboard hook supporting HeyClicky-style bindings:
+/// Wake (Alt+Space), Push-to-Talk voice (Ctrl+Alt held), Text composer (Ctrl double-tap),
+/// Dictation (Right Ctrl or Ctrl+Win held), Hands-free dictation (Win double-tap),
 /// and contextual Escape interruption without stealing foreground focus.
 /// </summary>
 public sealed class GlobalHotkeyService : IDisposable
@@ -19,16 +21,29 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private const uint VK_ESCAPE = 0x1B;
     private const uint VK_SPACE = 0x20;
-    private const uint VK_MENU = 0x12;
+    private const uint VK_MENU = 0x12;      // Alt
+    private const uint VK_CONTROL = 0x11;  // either Ctrl
+    private const uint VK_LWIN = 0x5B;     // left Win
     private const uint VK_RCONTROL = 0xA3;
+
+    private const int DoubleTapWindowMs = 450;
 
     private nint _hookId;
     private LowLevelKeyboardProc? _proc;
     private bool _dictationKeyDown;
+    private bool _pttActive;
+    private bool _winDictationActive;
+    private bool _ctrlWasDown;
+    private bool _winWasDown;
+    private long _lastCtrlTapMs;
+    private long _lastWinTapMs;
     private volatile bool _escapeCaptureEnabled;
 
     public event EventHandler? WakeTriggered;
     public event EventHandler<bool>? DictationKeyChanged;
+    public event EventHandler<bool>? PushToTalkChanged;
+    public event EventHandler? TextModeToggled;
+    public event EventHandler? HandsFreeDictationToggled;
     public event EventHandler? EscapeTriggered;
 
     public bool EscapeCaptureEnabled
@@ -54,6 +69,49 @@ public sealed class GlobalHotkeyService : IDisposable
             UnhookWindowsHookEx(_hookId);
             _hookId = nint.Zero;
         }
+    }
+
+    private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    private void EvaluateChords()
+    {
+        var ctrl = IsDown((int)VK_CONTROL);
+        var alt = IsDown((int)VK_MENU);
+        var win = IsDown((int)VK_LWIN);
+
+        // Push-to-talk: Ctrl+Alt held together (HeyClicky "talk" binding)
+        var ptt = ctrl && alt;
+        if (ptt != _pttActive)
+        {
+            _pttActive = ptt;
+            PushToTalkChanged?.Invoke(this, ptt);
+        }
+
+        // Ctrl+Win held = dictate into focused field
+        var winDict = ctrl && win;
+        if (winDict != _winDictationActive)
+        {
+            _winDictationActive = winDict;
+            DictationKeyChanged?.Invoke(this, winDict);
+        }
+
+        var now = Environment.TickCount64;
+
+        // Ctrl double-tap = text composer toggle
+        if (ctrl && !_ctrlWasDown)
+        {
+            if (now - _lastCtrlTapMs < DoubleTapWindowMs) TextModeToggled?.Invoke(this, EventArgs.Empty);
+            _lastCtrlTapMs = now;
+        }
+        _ctrlWasDown = ctrl;
+
+        // Win double-tap = hands-free dictation toggle
+        if (win && !_winWasDown)
+        {
+            if (now - _lastWinTapMs < DoubleTapWindowMs) HandsFreeDictationToggled?.Invoke(this, EventArgs.Empty);
+            _lastWinTapMs = now;
+        }
+        _winWasDown = win;
     }
 
     private nint HookCallback(int nCode, nint wParam, nint lParam)
@@ -88,6 +146,9 @@ public sealed class GlobalHotkeyService : IDisposable
             {
                 EscapeTriggered?.Invoke(this, EventArgs.Empty);
             }
+
+            // Chord evaluation on every key transition (modifier state via GetAsyncKeyState)
+            if (isDown || isUp) EvaluateChords();
         }
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }

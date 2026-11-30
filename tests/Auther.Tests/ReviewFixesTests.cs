@@ -201,7 +201,7 @@ public sealed class ReviewFixesTests
         server.Start();
 
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/"), CancellationToken.None);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/?token={server.AuthToken}"), CancellationToken.None);
         await WaitForConnectionAsync(server);
 
         // Issue a request; the fake extension receives it on the socket.
@@ -237,7 +237,7 @@ public sealed class ReviewFixesTests
         server.Start();
 
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/"), CancellationToken.None);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/?token={server.AuthToken}"), CancellationToken.None);
         await WaitForConnectionAsync(server);
 
         var execTask = server.ExecuteAsync("tabs", "{}");

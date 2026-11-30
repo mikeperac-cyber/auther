@@ -21,6 +21,8 @@ public static class Win32WindowHelper
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_SHOWWINDOW = 0x0040;
+    private const int SW_HIDE = 0;
+    private const int SW_SHOWNOACTIVATE = 4;
     private const uint WM_NCLBUTTONDOWN = 0x00A1;
     private static readonly nint HTCAPTION = new(2);
     private static readonly nint HWND_TOPMOST = new(-1);
@@ -101,6 +103,13 @@ public static class Win32WindowHelper
         return !hasFrame;
     }
 
+    /// <summary>Show/hide a top-level window without activating it (CaptureYield steps Auther's own windows aside).</summary>
+    public static void SetWindowVisible(nint hwnd, bool visible)
+    {
+        if (hwnd == nint.Zero) return;
+        ShowWindow(hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    }
+
     public static (int X, int Y) GetCursorScreenPoint() =>
         GetCursorPos(out var pt) ? (pt.X, pt.Y) : (0, 0);
 
@@ -141,6 +150,7 @@ public static class Win32WindowHelper
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern bool GetMonitorInfo(nint hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(nint hwnd, uint dwAffinity);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int nCmdShow);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint crKey, byte bAlpha, uint dwFlags);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(nint hwnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint hwnd, int nIndex);

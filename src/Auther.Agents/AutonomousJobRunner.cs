@@ -187,7 +187,11 @@ public sealed class AutonomousJobRunner
             PersistAndNotify(job);
 
             var queue = new Queue<ToolCallRequest>(calls);
-            var drain = await DrainCallQueueAsync(job, messages, citations, queue, safetyMode, ct);
+            var drain = await DrainCallQueueAsync(job, messages, citations, queue, safetyMode, ct, j =>
+            {
+                job = j;
+                PersistAndNotify(j);
+            });
             if (drain.Suspended)
             {
                 // Durable suspension: survives app restarts until resolved via ResolveApprovalAsync.
@@ -221,12 +225,31 @@ public sealed class AutonomousJobRunner
         List<AgentCitation> citations,
         Queue<ToolCallRequest> queue,
         SafetyMode safetyMode,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<AgentJobSnapshot>? onJobUpdated = null)
     {
         var obs = new StringBuilder();
         while (queue.Count > 0)
         {
             var call = queue.Dequeue();
+
+            // update_plan is a job-runner primitive: the model revises its visible plan mid-run.
+            if (call.ToolName.Equals(CanonicalTools.UpdatePlan, StringComparison.OrdinalIgnoreCase))
+            {
+                var newPlan = TryParsePlanSteps(call.ArgumentsJson);
+                if (newPlan is { Count: > 0 } && onJobUpdated is not null)
+                {
+                    var updated = job with { Plan = newPlan, UpdatedAt = DateTimeOffset.UtcNow };
+                    job = updated;
+                    onJobUpdated(updated);
+                    citations.Add(new AgentCitation(CanonicalTools.UpdatePlan, $"Plan updated to {newPlan.Count} step(s)."));
+                    obs.AppendLine($"[Tool update_plan (OK)]: Plan updated to {newPlan.Count} step(s).");
+                    continue;
+                }
+                obs.AppendLine("[Tool update_plan (ERR)]: invalid or empty steps payload.");
+                continue;
+            }
+
             var res = await _tools.ExecuteAsync(call, safetyMode, jobId: job.JobId, ct: ct);
             if (res.PendingApproval)
             {
@@ -401,7 +424,11 @@ public sealed class AutonomousJobRunner
             $"[Tool {pending.ToolName} ({(approvedResult.Success ? "OK" : "ERR")})]: {approvedResult.Output}"));
 
         var queue = new Queue<ToolCallRequest>(state.PendingCalls);
-        var drain = await DrainCallQueueAsync(job, messages, citations, queue, safetyMode, ct);
+        var drain = await DrainCallQueueAsync(job, messages, citations, queue, safetyMode, ct, j =>
+        {
+            job = j;
+            PersistAndNotify(j);
+        });
         if (drain.Suspended)
         {
             var newState = new JobConversationState(profile.Id, messages, state.NextRound, queue.ToList(), finalReply.ToString());
@@ -427,6 +454,27 @@ public sealed class AutonomousJobRunner
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         try { return JsonSerializer.Deserialize<JobConversationState>(json); }
+        catch { return null; }
+    }
+
+    private static List<AgentPlanStep>? TryParsePlanSteps(string argumentsJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(argumentsJson);
+            if (!doc.RootElement.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array)
+                return null;
+            var list = new List<AgentPlanStep>();
+            foreach (var s in steps.EnumerateArray())
+            {
+                var title = s.TryGetProperty("title", out var t) ? t.GetString() : null;
+                if (string.IsNullOrWhiteSpace(title)) continue;
+                var status = s.TryGetProperty("status", out var st) ? st.GetString() : null;
+                list.Add(new AgentPlanStep(title.Trim(),
+                    status is "done" or "in_progress" ? status : "pending"));
+            }
+            return list;
+        }
         catch { return null; }
     }
 

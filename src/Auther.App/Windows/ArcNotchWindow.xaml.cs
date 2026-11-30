@@ -200,6 +200,7 @@ public sealed partial class ArcNotchWindow : Window
             Win32WindowHelper.ActivateWindow(WindowNative.GetWindowHandle(this));
             PromptBox.Focus(FocusState.Programmatic);
         }
+        UpdateAmbientVisibility();
     }
 
     private void OnWaveTick(object? sender, object e)
@@ -328,6 +329,47 @@ public sealed partial class ArcNotchWindow : Window
             NotchActivityPhase.ApprovalWaiting => Color.FromArgb(255, 251, 191, 36),
             _ => Color.FromArgb(255, 56, 189, 248)
         });
+
+        UpdateAmbientVisibility();
+    }
+
+    private bool _ambientHidden;
+    private bool _windowHidden;
+
+    /// <summary>HeyClicky-style fullscreen guard: hide the idle pill while another app owns the screen; voice keeps working.</summary>
+    public void SetAmbientHidden(bool hidden)
+    {
+        _ambientHidden = hidden;
+        UpdateAmbientVisibility();
+    }
+
+    private void UpdateAmbientVisibility()
+    {
+        var hide = _ambientHidden && !_isExpanded && StatusText.Text == "Auther";
+        if (hide == _windowHidden) return;
+        _windowHidden = hide;
+        try { if (hide) AppWindow.Hide(); else AppWindow.Show(false); } catch { }
+    }
+
+    /// <summary>Text-composer hotkey (Ctrl double-tap): expand the island and focus the prompt box.</summary>
+    public void FocusTextComposer()
+    {
+        if (!_isExpanded) SetExpanded(true);
+        PromptBox.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Handles of auxiliary top-level windows (3D studio, work shelf, settings) for CaptureYield.</summary>
+    public IReadOnlyList<nint> GetAuxWindowHandles()
+    {
+        var list = new List<nint>();
+        foreach (var w in new Window?[] { _studioWindow, _workShelfWindow, _settingsWindow })
+        {
+            if (w is not null)
+            {
+                try { list.Add(WindowNative.GetWindowHandle(w)); } catch { }
+            }
+        }
+        return list;
     }
 
     public void CancelActiveReading()

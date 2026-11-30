@@ -26,6 +26,9 @@ public sealed class OneBrainSession
     public SafetyMode SafetyMode { get; set; } = SafetyMode.VoiceAuto;
     public AudioConfig AudioConfig { get; set; } = new();
     public bool VoiceOutputEnabled { get; set; } = true;
+    /// <summary>Invoked before/after each screen capture (pixel + OCR) so the host can hide its own windows (CaptureYield).</summary>
+    public Func<Task>? BeforeScreenCapture { get; set; }
+    public Func<Task>? AfterScreenCapture { get; set; }
     public string? ActiveGuideGoal { get; private set; }
     public GuideStep? ActiveGuideStep { get; private set; }
 
@@ -33,6 +36,9 @@ public sealed class OneBrainSession
     public event EventHandler<ToolExecutionResult>? ToolExecuted;
     public event EventHandler<NotchActivityPhase>? PhaseChanged;
     public event EventHandler<ScreenReadingSnapshot>? ScreenReadCompleted;
+
+    /// <summary>Externally drive the notch phase (e.g. push-to-talk listening without opening the window).</summary>
+    public void NotifyPhase(NotchActivityPhase phase) => PhaseChanged?.Invoke(this, phase);
 
     public OneBrainSession(
         UniversalLlmRouter llm,
@@ -230,6 +236,7 @@ public sealed class OneBrainSession
         {
             try
             {
+                if (BeforeScreenCapture is not null) await BeforeScreenCapture();
                 var isLocalOllama = UniversalLlmRouter.IsOllamaProfile(profile);
                 var caps = await _llm.GetCapabilitiesAsync(profile, ct);
                 var needsPixelVision = caps.SupportsVision && (!isLocalOllama || PromptNeedsVisualImage(lower));
@@ -267,6 +274,13 @@ public sealed class OneBrainSession
                 enrichedPrompt = $"[Foreground: {fg.ProcessName} - \"{fg.WindowTitle}\"]\n[UIA Controls: {ctrlSummary}]{ocrBlock}\n\nUser request: {userPrompt}";
             }
             catch { }
+            finally
+            {
+                if (AfterScreenCapture is not null)
+                {
+                    try { await AfterScreenCapture(); } catch { }
+                }
+            }
         }
 
         _history.Add(new ChatMessage("user", enrichedPrompt, screenshotB64));
@@ -623,6 +637,8 @@ public sealed class OneBrainSession
             """{"type":"object","properties":{"status":{"type":"string","enum":["done","not_yet","goal_complete","stuck"]},"feedback":{"type":"string"},"next_step":{"type":"object","properties":{"instruction":{"type":"string"},"target":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]},"target_label":{"type":"string"}},"required":["instruction"],"additionalProperties":false}},"required":["status"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.McpCall, "Invoke a tool on a connected open MCP server (server_id, tool_name, arguments).",
             """{"type":"object","properties":{"server_id":{"type":"string"},"tool_name":{"type":"string"},"arguments":{"type":"object"}},"required":["server_id","tool_name"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.UpdatePlan, "Update the visible step plan for the current background job (only meaningful while a job is running).",
+            """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","done"]}},"required":["title","status"],"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.BrowserAction, "Act in the user's signed-in Chrome via the Auther extension bridge. Read ops: tabs, snapshot, extract, screenshot, open. Mutating ops (click, type, submit...) require approval.",
             """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot","click","type","submit","send","delete","dialog","evaluate","navigate"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {query} for snapshot)"}},"required":["operation"],"additionalProperties":false}""")
     });

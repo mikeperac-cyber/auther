@@ -159,6 +159,7 @@ public static class CanonicalTools
     public const string BrowserAction = "browser_action";
     public const string McpCall = "mcp_call";
     public const string ReadScreenText = "read_screen_text";
+    public const string UpdatePlan = "update_plan";
 
     public static readonly IReadOnlySet<string> ReadOnlyOrOverlayTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -166,6 +167,7 @@ public static class CanonicalTools
         ManageNotepad,
         GuideTask,
         ReportGuideStep,
+        UpdatePlan,
         Show3DExplainer,
         ReadScreenText
     };

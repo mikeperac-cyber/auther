@@ -15,6 +15,20 @@ public static class Program
     private const string HostName = "com.auther.browser_host";
     private const string BridgeUrl = "ws://127.0.0.1:47821/bridge/";
 
+    private static string ResolveBridgeUrl()
+    {
+        try
+        {
+            var tokenPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Auther", "browser-bridge-token.txt");
+            var token = File.ReadAllText(tokenPath).Trim();
+            if (token.Length > 0) return $"{BridgeUrl}?token={Uri.EscapeDataString(token)}";
+        }
+        catch { }
+        return BridgeUrl;
+    }
+
     public static async Task<int> Main(string[] args)
     {
         if (args.Length >= 1 && args[0] == "--register")
@@ -28,7 +42,7 @@ public static class Program
         using var ws = new ClientWebSocket();
         try
         {
-            await ws.ConnectAsync(new Uri(BridgeUrl), CancellationToken.None);
+            await ws.ConnectAsync(new Uri(ResolveBridgeUrl()), CancellationToken.None);
         }
         catch
         {

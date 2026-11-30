@@ -11,7 +11,10 @@ using Auther.Core.Storage;
 using Auther.Drawing;
 using Auther.Drawing3D;
 using Auther.Platform;
+using System.Collections.Concurrent;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using WinRT.Interop;
 
 namespace Auther.App;
 
@@ -52,6 +55,17 @@ public sealed partial class App : Application
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _wakeEvent;
     private CancellationTokenSource? _wakeLoopCts;
+
+    // Push-to-talk voice session (Ctrl+Alt), HeyClicky-style: pill-only, never opens the window.
+    private CancellationTokenSource? _pttCts;
+    private Task<byte[]>? _pttCaptureTask;
+    private long _pttStartMs;
+    private bool _handsFreeActive;
+    private CancellationTokenSource? _handsFreeCts;
+    private readonly List<nint> _captureYieldHandles = new();
+    private readonly ConcurrentDictionary<string, AgentJobStatus> _announcedJobStatus = new();
+    private DispatcherQueueTimer? _fullscreenTimer;
+    private bool _lastFullscreen;
 
     public App()
     {
@@ -248,6 +262,20 @@ public sealed partial class App : Application
                 catch { }
             });
         };
+        Hotkeys.PushToTalkChanged += (_, isDown) => _ = HandlePushToTalkAsync(isDown);
+        Hotkeys.TextModeToggled += (_, _) =>
+            _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.FocusTextComposer());
+        Hotkeys.HandsFreeDictationToggled += (_, _) => _ = ToggleHandsFreeDictationAsync();
+
+        // CaptureYield: hide Auther's own windows for the ~100ms screen capture so they never
+        // appear in screenshots/OCR sent to the model (HeyClicky does the same).
+        OneBrain.BeforeScreenCapture = HideOwnWindowsForCaptureAsync;
+        OneBrain.AfterScreenCapture = ShowOwnWindowsAfterCaptureAsync;
+
+        // Spoken agent announcements (HeyClicky agent_announcements_voice_enabled parity).
+        Jobs.JobUpdated += OnJobUpdatedForAnnouncement;
+
+        StartFullscreenGuard();
 
         // Background auto-discovery of local LLM servers + warmup of Kokoro-82M TTS & Whisper.cpp STT
         _ = Task.Run(AutoDiscoverLocalServerAsync);
@@ -392,6 +420,239 @@ public sealed partial class App : Application
     private async Task OnRoutineDueAsync(AgentRoutine routine)
     {
         await Jobs.StartJobAsync(ActiveProfile, routine.Name, routine.GoalPrompt, OneBrain.SafetyMode);
+    }
+
+    /// <summary>
+    /// Ctrl+Alt push-to-talk: pill-only voice turn — no window, screen captured every turn,
+    /// spoken reply. Mirrors HeyClicky's talk binding and turn pipeline.
+    /// </summary>
+    private async Task HandlePushToTalkAsync(bool isDown)
+    {
+        try
+        {
+            if (isDown)
+            {
+                if (_pttCaptureTask is not null)
+                {
+                    try { _pttCts?.Cancel(); } catch { }
+                    try { await _pttCaptureTask; } catch { }
+                }
+                _pttCts?.Dispose();
+                _pttCts = new CancellationTokenSource();
+                var ct = _pttCts.Token;
+                _pttStartMs = Environment.TickCount64;
+                Audio.StopSpeaking();
+                Audio.PlayChime("wake");
+                OneBrain.NotifyPhase(NotchActivityPhase.Listening);
+                _pttCaptureTask = Task.Run(() => Audio.CaptureSpeechWavAsync(OneBrain.AudioConfig, ct));
+                return;
+            }
+
+            var captureTask = _pttCaptureTask;
+            _pttCaptureTask = null;
+            if (captureTask is null) return;
+            try { _pttCts?.Cancel(); } catch { }
+
+            byte[] wav;
+            try { wav = await captureTask; }
+            catch (OperationCanceledException) { wav = Audio.StopRecordingWav(); }
+            catch { wav = Array.Empty<byte>(); }
+            var tCaptured = Environment.TickCount64;
+
+            var transcript = wav.Length > 512
+                ? await Dictation.TranscribeWavAsync(wav, OneBrain.AudioConfig)
+                : string.Empty;
+            var tTranscript = Environment.TickCount64;
+
+            // HeyClicky: empty transcript returns silently to idle.
+            if (string.IsNullOrWhiteSpace(transcript))
+            {
+                OneBrain.NotifyPhase(NotchActivityPhase.Idle);
+                return;
+            }
+
+            // An explicit voice turn always gets a spoken reply, even if voice output is toggled off
+            // for typed turns (HeyClicky typed_turns_respond_with_voice semantics inverted for PTT).
+            var prevVoice = OneBrain.VoiceOutputEnabled;
+            OneBrain.VoiceOutputEnabled = true;
+            try
+            {
+                await OneBrain.AskAsync(ActiveProfile, transcript.Trim(), includeScreenContext: true, speakReply: true);
+            }
+            finally
+            {
+                OneBrain.VoiceOutputEnabled = prevVoice;
+            }
+
+            var tDone = Environment.TickCount64;
+            LogTurnLatency("turn voice",
+                ("transcript", tTranscript - tCaptured),
+                ("capture+stt", tTranscript - _pttStartMs),
+                ("total", tDone - _pttStartMs));
+        }
+        catch (Exception ex)
+        {
+            LogCrash("PushToTalk", ex);
+            try { OneBrain.NotifyPhase(NotchActivityPhase.Idle); } catch { }
+        }
+    }
+
+    /// <summary>Win double-tap: toggle hands-free dictation (VAD auto-stop, text lands in focused field).</summary>
+    private async Task ToggleHandsFreeDictationAsync()
+    {
+        try
+        {
+            if (_handsFreeActive)
+            {
+                _handsFreeActive = false;
+                try { _handsFreeCts?.Cancel(); } catch { }
+                try { await Dictation.HandleHotkeyAsync(false, OneBrain.AudioConfig); } catch { }
+                try { OneBrain.NotifyPhase(NotchActivityPhase.Idle); } catch { }
+                return;
+            }
+
+            _handsFreeActive = true;
+            _handsFreeCts?.Dispose();
+            _handsFreeCts = new CancellationTokenSource();
+            var ct = _handsFreeCts.Token;
+            await Dictation.HandleHotkeyAsync(true, OneBrain.AudioConfig, ct);
+            OneBrain.NotifyPhase(NotchActivityPhase.Dictating);
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var silenceMs = 0;
+                    var heardSpeech = false;
+                    var cfg = OneBrain.AudioConfig;
+                    void OnLevel(object? _, float rms)
+                    {
+                        if (rms >= cfg.VadSilenceThreshold) { heardSpeech = true; silenceMs = 0; }
+                        else if (heardSpeech) silenceMs += 32;
+                    }
+                    Audio.MicLevelChanged += OnLevel;
+                    try
+                    {
+                        var deadline = Environment.TickCount64 + 60_000;
+                        while (!ct.IsCancellationRequested && Environment.TickCount64 < deadline)
+                        {
+                            if (heardSpeech && silenceMs >= cfg.VadSilenceDurationMs) break;
+                            await Task.Delay(32, ct);
+                        }
+                    }
+                    finally { Audio.MicLevelChanged -= OnLevel; }
+
+                    if (!_handsFreeActive) return;
+                    _handsFreeActive = false;
+                    await Dictation.HandleHotkeyAsync(false, OneBrain.AudioConfig);
+                    OneBrain.NotifyPhase(NotchActivityPhase.Idle);
+                }
+                catch { }
+            });
+        }
+        catch (Exception ex) { LogCrash("HandsFreeDictation", ex); _handsFreeActive = false; }
+    }
+
+    private void StartFullscreenGuard()
+    {
+        _fullscreenTimer = _notchWindow?.DispatcherQueue.CreateTimer();
+        if (_fullscreenTimer is null) return;
+        _fullscreenTimer.Interval = TimeSpan.FromSeconds(1);
+        _fullscreenTimer.IsRepeating = true;
+        _fullscreenTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                if (!Preferences.FullscreenGuard || _notchWindow is null) return;
+                var hwnd = WindowNative.GetWindowHandle(_notchWindow);
+                var fs = Win32WindowHelper.IsExclusiveFullscreenActive(hwnd);
+                if (fs != _lastFullscreen)
+                {
+                    _lastFullscreen = fs;
+                    _notchWindow.SetAmbientHidden(fs);
+                }
+            }
+            catch { }
+        };
+        _fullscreenTimer.Start();
+    }
+
+    private async Task HideOwnWindowsForCaptureAsync()
+    {
+        try
+        {
+            _captureYieldHandles.Clear();
+            void Add(Window? w)
+            {
+                if (w is null) return;
+                try { _captureYieldHandles.Add(WindowNative.GetWindowHandle(w)); } catch { }
+            }
+            Add(_notchWindow);
+            Add(CompanionCursor);
+            Add(DrawingOverlay);
+            Add(InkNotepad);
+            if (_notchWindow is not null)
+                foreach (var h in _notchWindow.GetAuxWindowHandles()) _captureYieldHandles.Add(h);
+            foreach (var h in _captureYieldHandles) Win32WindowHelper.SetWindowVisible(h, false);
+            await Task.Delay(70);
+        }
+        catch { }
+    }
+
+    private Task ShowOwnWindowsAfterCaptureAsync()
+    {
+        try { foreach (var h in _captureYieldHandles) Win32WindowHelper.SetWindowVisible(h, true); }
+        catch { }
+        _captureYieldHandles.Clear();
+        return Task.CompletedTask;
+    }
+
+    private void OnJobUpdatedForAnnouncement(object? sender, AgentJobSnapshot job)
+    {
+        try
+        {
+            var isNew = !_announcedJobStatus.TryGetValue(job.JobId, out var prev);
+            _announcedJobStatus[job.JobId] = job.Status;
+            if (!isNew && prev == job.Status) return;
+
+            var text = job.Status switch
+            {
+                AgentJobStatus.Completed => $"Done — {job.Title}. {Truncate(job.Summary, 160)}",
+                AgentJobStatus.Failed => $"Job failed — {job.Title}. {Truncate(job.Summary, 120)}",
+                AgentJobStatus.WaitingForApproval => $"I need your approval to continue {job.Title}.",
+                _ => null
+            };
+            if (text is not null) _ = SpeakJobAnnouncementAsync(text);
+        }
+        catch { }
+    }
+
+    private async Task SpeakJobAnnouncementAsync(string text)
+    {
+        try
+        {
+            if (!OneBrain.VoiceOutputEnabled) return;
+            await OneBrain.SpeakNaturallyAsync(text, ActiveProfile);
+        }
+        catch { }
+    }
+
+    private static string Truncate(string? s, int max) =>
+        string.IsNullOrWhiteSpace(s) ? string.Empty
+        : s.Length <= max ? s.Trim()
+        : s[..max].TrimEnd() + "…";
+
+    private static void LogTurnLatency(string kind, params (string Name, double Ms)[] parts)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Auther");
+            Directory.CreateDirectory(dir);
+            var line = $"[{DateTimeOffset.Now:HH:mm:ss}] [latency] {kind}: " +
+                string.Join(", ", parts.Select(p => $"{p.Name} {p.Ms:F0}ms")) + Environment.NewLine;
+            File.AppendAllText(Path.Combine(dir, "auther-trace.log"), line);
+        }
+        catch { }
     }
 
     private static void OnAppUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
