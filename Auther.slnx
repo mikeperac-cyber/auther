@@ -1,0 +1,36 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/Auther.Contracts/Auther.Contracts.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.Platform/Auther.Platform.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.Drawing/Auther.Drawing.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.Drawing3D/Auther.Drawing3D.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.Core/Auther.Core.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.Agents/Auther.Agents.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.BrowserHost/Auther.BrowserHost.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Auther.App/Auther.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Auther.Tests/Auther.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+</Solution>

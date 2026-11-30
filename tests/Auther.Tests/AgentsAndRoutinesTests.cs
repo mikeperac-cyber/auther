@@ -1,0 +1,249 @@
+using Auther.Agents;
+using Auther.Contracts;
+using Auther.Core.Llm;
+using Auther.Core.OneBrain;
+using Auther.Core.Safety;
+using Auther.Core.Storage;
+using Auther.Drawing3D;
+using Xunit;
+
+namespace Auther.Tests;
+
+public sealed class AgentsAndRoutinesTests
+{
+    [Fact]
+    public void JobWorkspaceManager_CreatesPersistentWorkspaceStructure()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"auther-jobs-{Guid.NewGuid():N}");
+        try
+        {
+            var mgr = new JobWorkspaceManager(root);
+            var ws = mgr.CreateWorkspace("job-01", "Research Task", "Summarize findings");
+            Assert.True(File.Exists(Path.Combine(ws, "report.md")));
+            Assert.True(File.Exists(Path.Combine(ws, ".auther", "memory.md")));
+            Assert.True(Directory.Exists(Path.Combine(ws, "tmp")));
+            Assert.True(Directory.Exists(Path.Combine(ws, "output")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task AutonomousJobRunner_PausesDurablyAcrossRestartAndResumesOnApproval()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-resume-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "auther.db");
+        try
+        {
+            // Phase 1: Simulate job hitting ConfirmEvery approval gate and saving durable state
+            using (var db1 = new AutherDatabase(dbPath))
+            {
+                var wsMgr = new JobWorkspaceManager(Path.Combine(tempDir, "jobs"));
+                var ws = wsMgr.CreateWorkspace("job-paused", "Click Test", "Click Save");
+                var job = new AgentJobSnapshot(
+                    "job-paused", "Click Test", "Click Save", AgentJobStatus.WaitingForApproval,
+                    ws, [new AgentPlanStep("Execute", "in_progress")], "Paused", [], [], "appr-1",
+                    DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+                db1.SaveJob(job);
+                db1.SavePendingApproval(new ApprovalRequest(
+                    "appr-1", CanonicalTools.ClickUiElement, "Confirm click", "{\"x\":500,\"y\":500}",
+                    JobId: "job-paused", CreatedAt: DateTimeOffset.UtcNow));
+            }
+
+            // Phase 2: Fresh database & runner instance (simulating app restart) resolves approval
+            using var db2 = new AutherDatabase(dbPath);
+            var wsMgr2 = new JobWorkspaceManager(Path.Combine(tempDir, "jobs"));
+            var secrets = new InMemorySecretStore();
+            var input = new FakeInputService();
+            var capture = new FakeCaptureService();
+            var uia = new FakeUiaService();
+            var overlay = new FakeOverlay();
+            using var studio = new DaVinciStudioRenderer();
+            using var llm = new UniversalLlmRouter(secrets);
+            var mcp = new FakeMcp();
+            var browser = new FakeBrowser();
+            var audio = new FakeAudio();
+            var tools = new DesktopToolExecutor(capture, uia, input, overlay, studio, new SafetyPolicyEngine(), mcp, browser, db2);
+            var brain = new OneBrainSession(llm, tools, capture, uia, audio, secrets, db2);
+            var runner = new AutonomousJobRunner(db2, wsMgr2, llm, tools, brain);
+
+            var resumed = await runner.ResolveApprovalAsync(
+                new ApprovalDecision("appr-1", ApprovalDecisionKind.Approve),
+                SafetyMode.ConfirmEvery);
+
+            Assert.NotNull(resumed);
+            Assert.Equal(AgentJobStatus.Completed, resumed.Status);
+            Assert.Equal(1, input.ClickCount);
+            Assert.Empty(db2.LoadPendingApprovals());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task RoutineScheduler_CoalescesMissedRunsAfterWake()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"auther-rt-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var db = new AutherDatabase(dbPath);
+            var fired = 0;
+            using var scheduler = new RoutineScheduler(db, _ => { fired++; return Task.CompletedTask; });
+            scheduler.CreateRoutine("Morning Brief", "Check inbox", "interval", intervalMinutes: 30);
+
+            // Simulate system waking up 5 hours later: should fire once and advance from wake time
+            var wakeTime = DateTimeOffset.UtcNow.AddHours(5);
+            var count = await scheduler.TickAsync(wakeTime);
+            Assert.Equal(1, count);
+            Assert.Equal(1, fired);
+
+            // Immediate second tick must NOT fire again
+            var second = await scheduler.TickAsync(wakeTime.AddMinutes(1));
+            Assert.Equal(0, second);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    [Fact]
+    public async Task DesktopToolExecutor_ReadsScreenInTutorOnlyAndClicksViaOcrFallback()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"auther-ocr-tool-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var db = new AutherDatabase(dbPath);
+            var input = new FakeInputService();
+            var capture = new FakeCaptureService();
+            var uia = new FakeUiaService();
+            var overlay = new FakeOverlay();
+            using var studio = new DaVinciStudioRenderer();
+            var reader = new FakeScreenReader();
+            var tools = new DesktopToolExecutor(capture, uia, input, overlay, studio, new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            // Desktop reading must remain allowed in TutorOnly safety mode
+            var readRes = await tools.ExecuteAsync(
+                new ToolCallRequest("c1", CanonicalTools.ReadScreenText, """{"query":"Publish"}"""),
+                SafetyMode.TutorOnly);
+            Assert.True(readRes.Success);
+            Assert.Contains("Publish", readRes.Output);
+
+            // Clicking a Chrome/Electron button with empty UIA falls back to OCR text bounds!
+            var clickRes = await tools.ExecuteAsync(
+                new ToolCallRequest("c2", CanonicalTools.ClickUiElement, """{"target_name":"Publish"}"""),
+                SafetyMode.VoiceAuto);
+            Assert.True(clickRes.Success);
+            Assert.Contains("via ocr", clickRes.Output);
+            Assert.Equal(1, input.ClickCount);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    private sealed class FakeScreenReader : IScreenReaderService
+    {
+        private static readonly DisplayInfo Primary = new("PRIMARY", 0, 0, 1920, 1080, 1.0, true);
+        private static readonly ScreenReadingSnapshot Snap = new(
+            new ForegroundSignature(nint.Zero, "Dashboard - Chrome", "chrome", ""),
+            "Publish Changes",
+            [new ScreenTextLine("Publish Changes", new NormalizedRect(700, 120, 120, 32))],
+            Primary,
+            DateTimeOffset.UtcNow);
+
+        public Task<ScreenReadingSnapshot> ReadScreenAsync(CancellationToken ct = default) => Task.FromResult(Snap);
+        public Task<NormalizedRect?> FindTextBoundsAsync(string query, CancellationToken ct = default) =>
+            Task.FromResult<NormalizedRect?>(Snap.Lines[0].Bounds);
+    }
+
+    private sealed class InMemorySecretStore : ISecretStore
+    {
+        private readonly Dictionary<string, string> _map = new();
+        public void SaveSecret(string k, string v) => _map[k] = v;
+        public string? ReadSecret(string k) => _map.TryGetValue(k, out var v) ? v : null;
+        public void DeleteSecret(string k) => _map.Remove(k);
+    }
+
+    private sealed class FakeCaptureService : IScreenCaptureService
+    {
+        private static readonly DisplayInfo Primary = new("PRIMARY", 0, 0, 1920, 1080, 1.0, true);
+        public DisplayInfo GetPrimaryDisplay() => Primary;
+        public IReadOnlyList<DisplayInfo> GetDisplays() => [Primary];
+        public Task<(string, int, int, DisplayInfo)> CaptureScreenAsync(int maxEdgePx = 1280, CancellationToken ct = default) =>
+            Task.FromResult(("", 1280, 720, Primary));
+    }
+
+    private sealed class FakeUiaService : IUiaService
+    {
+        public ForegroundSignature GetForegroundSignature() => new(nint.Zero, "Test", "test", "btn");
+        public IReadOnlyList<UiaElementInfo> GetInteractiveControls(DisplayInfo d, int max = 40) => [];
+        public string? ReadFocusedTextValue() => null;
+    }
+
+    private sealed class FakeInputService : IInputService
+    {
+        public int ClickCount { get; private set; }
+        public NormalizedPoint GetCursorNormalized(DisplayInfo d) => new(500, 500);
+        public void ClickAt(NormalizedPoint n, DisplayInfo d, string b = "left") => ClickCount++;
+        public void DragAndDrop(NormalizedPoint f, NormalizedPoint t, DisplayInfo d) { }
+        public void TypeText(string t) { }
+        public void SendHotkeys(IReadOnlyList<string> k) { }
+        public bool OpenOrFocusApp(string a, IReadOnlyList<string>? args = null) => true;
+        public bool SwitchWindow(string m, string? t = null) => true;
+    }
+
+    private sealed class FakeOverlay : IOverlayCanvas
+    {
+        public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) { }
+        public void Clear() { }
+        public void FlashClickTarget(NormalizedPoint p, string b = "left") { }
+        public void SetInteractiveRects(IReadOnlyList<PixelRect> r) { }
+        public void SetLiveCaption(string? c) { }
+        public void ApplyScrollDelta(ScreenScrollDelta d) { }
+        public void Dispose() { }
+    }
+
+    private sealed class FakeMcp : IMcpClientManager
+    {
+        public Task<IReadOnlyList<McpToolDescriptor>> RefreshToolsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<McpToolDescriptor>>([]);
+        public IReadOnlyList<McpToolDescriptor> GetCachedTools() => [];
+        public bool IsToolAllowlisted(string s, string t) => false;
+        public void SetToolAllowlist(string s, string t, bool a) { }
+        public Task<(bool, string)> InvokeToolAsync(string s, string t, string a, CancellationToken ct = default) => Task.FromResult((true, "ok"));
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeBrowser : IBrowserBridge
+    {
+        public bool IsExtensionConnected => false;
+        public Task<string> ExecuteAsync(string op, string payload, CancellationToken ct = default) => Task.FromResult("{}");
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeAudio : IAudioService
+    {
+        public event EventHandler<float>? MicLevelChanged { add { } remove { } }
+        public event EventHandler<bool>? SpeakingStateChanged { add { } remove { } }
+        public event EventHandler<string>? VoiceEngineStatusChanged { add { } remove { } }
+        public string VoiceEngineStatus => "Ready";
+        public bool IsLocalNeuralReady => true;
+        public int InputDeviceIndex { get; set; }
+        public Task WarmupLocalNeuralAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task<byte[]> CaptureSpeechWavAsync(AudioConfig c, CancellationToken ct = default) => Task.FromResult(Array.Empty<byte>());
+        public void StartRecording() { }
+        public byte[] StopRecordingWav() => [];
+        public Task SpeakAsync(string t, AudioConfig c, string? k = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void EnqueueSpeech(string s, AudioConfig c, string? k = null) { }
+        public IReadOnlyList<string> GetInstalledVoiceNames() => [];
+        public void StopSpeaking() { }
+        public void PlayChime(string k) { }
+        public void Dispose() { }
+    }
+}

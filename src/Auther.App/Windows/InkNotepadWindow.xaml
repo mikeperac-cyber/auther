@@ -1,0 +1,101 @@
+<Window
+    x:Class="Auther.App.Windows.InkNotepadWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Auther Ink Notepad">
+
+    <Grid x:Name="PaperRoot" Background="#FBF7EC" RequestedTheme="Light">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="1" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Custom Draggable Warm Paper Header -->
+        <Grid x:Name="TitleBarRegion" Padding="18,14,14,12" Background="#F4EEE2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Spacing="3" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Border x:Name="TagPill" Background="#D7E5FF" CornerRadius="7" Padding="7,2">
+                        <TextBlock x:Name="TagText" Text="INK NOTE" Foreground="#1B3A8C" FontSize="9.5" FontWeight="Bold" />
+                    </Border>
+                    <TextBlock
+                        x:Name="NoteTitleText"
+                        Text="Quick Note"
+                        Foreground="#2B2620"
+                        FontFamily="Segoe UI Variable Display"
+                        FontSize="16"
+                        FontWeight="SemiBold"
+                        VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock x:Name="StatusLineText" Text="Auther is ready to write…" Foreground="#6D665C" FontSize="11" />
+            </StackPanel>
+
+            <!-- Paper Color Swatches + Close Ring -->
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <Button Tag="parchment" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FBF7EC" BorderBrush="#9C8F7A" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Parchment" />
+                <Button Tag="sky" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#D7E5FF" BorderBrush="#7EA5EB" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Sky" />
+                <Button Tag="butter" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FEEEC7" BorderBrush="#D9B664" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Butter" />
+                <Button Tag="sage" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#D3F0DC" BorderBrush="#6FB88A" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Sage" />
+                <Button Tag="lavender" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#E3DEFF" BorderBrush="#9A8CE8" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Lavender" />
+                <Button Tag="peach" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FFDDC9" BorderBrush="#DC946B" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Peach" />
+                <Button Tag="rose" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FFC7E1" BorderBrush="#D17BA6" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Rose" />
+
+                <Border Width="1" Height="16" Background="#D9CEBC" Margin="4,0" />
+
+                <Button
+                    Content="✕"
+                    Width="26"
+                    Height="26"
+                    Padding="0"
+                    CornerRadius="13"
+                    Background="#EFE7D8"
+                    Foreground="#2B2620"
+                    BorderBrush="#C8BCA8"
+                    BorderThickness="1"
+                    FontSize="11"
+                    FontWeight="Bold"
+                    Click="OnCloseClicked" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Hairline Ink Divider -->
+        <Border x:Name="HeaderDivider" Grid.Row="1" Background="#E4D9C5" />
+
+        <!-- Tactile Editable Writing Surface with Subtle Ruled Paper Margin -->
+        <Grid Grid.Row="2" Padding="20,14,20,12">
+            <TextBox
+                x:Name="EditorBox"
+                AcceptsReturn="True"
+                TextWrapping="Wrap"
+                Background="Transparent"
+                BorderThickness="0"
+                Foreground="#2B2620"
+                PlaceholderForeground="#9B9285"
+                PlaceholderText="Ask Auther to write here, or start typing your own thoughts..."
+                FontFamily="Segoe UI Variable Text"
+                FontSize="14.5"
+                ScrollViewer.VerticalScrollBarVisibility="Auto"
+                TextChanged="OnEditorTextChanged" />
+        </Grid>
+
+        <!-- Bottom Action Footer -->
+        <Border x:Name="FooterBar" Grid.Row="3" Background="#F4EEE2" BorderBrush="#E4D9C5" BorderThickness="0,1,0,0" Padding="14,10">
+            <Grid>
+                <TextBlock x:Name="WordCountText" Text="0 words" Foreground="#6D665C" FontSize="11.5" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                    <Button x:Name="ReadAloudBtn" Content="▶ Read" Style="{StaticResource InkSketchButtonStyle}" Padding="10,4" Click="OnReadAloudClicked" ToolTipService.ToolTip="Read this note aloud in your studio voice" />
+                    <Button Content="Scan Screen" Style="{StaticResource InkSketchButtonStyle}" Padding="10,4" Click="OnCaptureScreenClicked" ToolTipService.ToolTip="OCR-read visible screen text into this note" />
+                    <Button x:Name="PinTopBtn" Content="Pinned" Style="{StaticResource InkSketchButtonStyle}" Padding="9,4" Click="OnTogglePinClicked" />
+                    <Button Content="Copy" Style="{StaticResource InkSketchButtonStyle}" Padding="9,4" Click="OnCopyClicked" />
+                    <Button Content="Save .md" Style="{StaticResource CobaltActionButtonStyle}" Padding="11,4" Click="OnSaveMarkdownClicked" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,642 @@
+using System.Text;
+using System.Text.Json;
+using Auther.Contracts;
+using Auther.Core.Llm;
+using Auther.Core.Storage;
+
+namespace Auther.Core.OneBrain;
+
+/// <summary>
+/// Unified OneBrain session connecting voice, live WinRT OCR desktop reading,
+/// multi-step ReAct agentic tool execution, open MCP servers, Chrome bridge, and background job reports.
+/// </summary>
+public sealed class OneBrainSession
+{
+    private readonly UniversalLlmRouter _llm;
+    private readonly DesktopToolExecutor _tools;
+    private readonly IScreenCaptureService _capture;
+    private readonly IUiaService _uia;
+    private readonly IAudioService _audio;
+    private readonly ISecretStore _secrets;
+    private readonly AutherDatabase _db;
+    private readonly IScreenReaderService? _screenReader;
+    private readonly List<ChatMessage> _history = new();
+    private readonly SemaphoreSlim _askLock = new(1, 1);
+
+    public SafetyMode SafetyMode { get; set; } = SafetyMode.VoiceAuto;
+    public AudioConfig AudioConfig { get; set; } = new();
+    public bool VoiceOutputEnabled { get; set; } = true;
+    public string? ActiveGuideGoal { get; private set; }
+    public GuideStep? ActiveGuideStep { get; private set; }
+
+    public event EventHandler<string>? AssistantTextDelta;
+    public event EventHandler<ToolExecutionResult>? ToolExecuted;
+    public event EventHandler<NotchActivityPhase>? PhaseChanged;
+    public event EventHandler<ScreenReadingSnapshot>? ScreenReadCompleted;
+
+    public OneBrainSession(
+        UniversalLlmRouter llm,
+        DesktopToolExecutor tools,
+        IScreenCaptureService capture,
+        IUiaService uia,
+        IAudioService audio,
+        ISecretStore secrets,
+        AutherDatabase db,
+        IScreenReaderService? screenReader = null)
+    {
+        _llm = llm;
+        _tools = tools;
+        _capture = capture;
+        _uia = uia;
+        _audio = audio;
+        _secrets = secrets;
+        _db = db;
+        _screenReader = screenReader;
+        _tools.GuideTaskRequested += (_, e) =>
+        {
+            ActiveGuideGoal = e.Goal;
+            ActiveGuideStep = e.Step;
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Guiding);
+        };
+        _tools.GuideStepReported += (_, report) =>
+        {
+            if (report.Status == GuideStepStatus.GoalComplete)
+            {
+                ActiveGuideGoal = null;
+                ActiveGuideStep = null;
+            }
+            else if (report.NextStep is not null)
+            {
+                ActiveGuideStep = report.NextStep;
+            }
+        };
+    }
+
+    /// <summary>Ingests completed background job reports into OneBrain so voice queries know what jobs finished.</summary>
+    public void IngestJobReport(AgentJobSnapshot job)
+    {
+        var summary = $"[Background Job '{job.Title}' ({job.Status})]: {job.Summary ?? "Completed."}";
+        _db.SaveMemory($"job:{job.JobId}", summary);
+        _history.Add(new ChatMessage("system", summary));
+    }
+
+    /// <summary>
+    /// Live Desktop Reading Mode: OCR-scans the active screen offline, highlights each line
+    /// with a golden reading spotlight on the transparent overlay, and reads it aloud naturally.
+    /// </summary>
+    public async Task<string> ReadScreenAloudAsync(
+        ProviderProfile? profile = null,
+        bool saveToNotepad = false,
+        CancellationToken ct = default)
+    {
+        if (_screenReader is null)
+            return "Screen reader is unavailable.";
+
+        PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
+        var snap = await _screenReader.ReadScreenAsync(ct);
+        ScreenReadCompleted?.Invoke(this, snap);
+
+        var title = string.IsNullOrWhiteSpace(snap.Foreground.WindowTitle)
+            ? (string.IsNullOrWhiteSpace(snap.Foreground.ProcessName) ? "Active Desktop" : snap.Foreground.ProcessName)
+            : snap.Foreground.WindowTitle;
+
+        if (snap.Lines.Count == 0)
+        {
+            var emptyMsg = $"I scanned {title}, but didn't detect readable text on screen.";
+            AssistantTextDelta?.Invoke(this, emptyMsg);
+            if (VoiceOutputEnabled) await SpeakNaturallyAsync(emptyMsg, profile, ct);
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+            return emptyMsg;
+        }
+
+        if (saveToNotepad)
+        {
+            var md = $"# Screen Reading: {title}\n\n" + string.Join("\n", snap.Lines.Take(40).Select(l => $"- {l.Text}"));
+            var noteArgs = JsonSerializer.Serialize(new { action = "open", title = $"Reading: {title}", markdown_content = md, append = false });
+            var res = await _tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, noteArgs), SafetyMode, ct: ct);
+            ToolExecuted?.Invoke(this, res);
+        }
+
+        var readableLines = snap.Lines
+            .Where(l => l.Text.Length >= 4)
+            .Take(12)
+            .ToList();
+
+        var digest = $"Reading {title} ({snap.Lines.Count} lines detected):\n" +
+                     string.Join("\n", readableLines.Select(l => l.Text));
+        AssistantTextDelta?.Invoke(this, digest);
+
+        if (VoiceOutputEnabled)
+        {
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
+            var ttsKey = ResolveTtsApiKey(profile);
+            _audio.StopSpeaking();
+
+            try
+            {
+                // Read top lines aloud while gliding the golden spotlight down each line!
+                foreach (var line in readableLines.Take(6))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    var hlArgs = JsonSerializer.Serialize(new
+                    {
+                        caption = line.Text,
+                        elements = new object[]
+                        {
+                            new { type = "highlight", x = line.Bounds.X, y = line.Bounds.Y, w = Math.Max(42, line.Bounds.W), h = Math.Max(20, line.Bounds.H), color = "#F5A623" }
+                        }
+                    });
+                    await _tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.DrawOnScreen, hlArgs), SafetyMode, ct: ct);
+                    var clean = CleanTextForSpeech(line.Text);
+                    if (!string.IsNullOrWhiteSpace(clean))
+                        await _audio.SpeakAsync(clean, AudioConfig, ttsKey, ct);
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                // Always clear spotlight smoothly when reading completes or is interrupted
+                try
+                {
+                    await _tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.DrawOnScreen, """{"elements":[{"type":"clear"}]}"""), SafetyMode);
+                }
+                catch { }
+            }
+        }
+
+        PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+        return digest;
+    }
+
+    public async Task<string> AskAsync(
+        ProviderProfile profile,
+        string userPrompt,
+        bool includeScreenContext = true,
+        bool speakReply = true,
+        CancellationToken ct = default)
+    {
+        // Serialize turns so rapid Enter/voice submissions can't interleave history, OCR, or speech.
+        await _askLock.WaitAsync(ct);
+        try
+        {
+            return await AskAsyncCore(profile, userPrompt, includeScreenContext, speakReply, ct);
+        }
+        finally
+        {
+            _askLock.Release();
+        }
+    }
+
+    private async Task<string> AskAsyncCore(
+        ProviderProfile profile,
+        string userPrompt,
+        bool includeScreenContext = true,
+        bool speakReply = true,
+        CancellationToken ct = default)
+    {
+        PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
+        EnsureSystemPrompt();
+
+        var lower = userPrompt.Trim().ToLowerInvariant();
+        if (lower is "read screen" or "read my screen" or "read aloud" or "read this" or "read my screen aloud" or "read what's on screen")
+        {
+            return await ReadScreenAloudAsync(profile, saveToNotepad: false, ct);
+        }
+        if (lower is "read to note" or "capture screen to note" or "screen to note" or "save screen text")
+        {
+            return await ReadScreenAloudAsync(profile, saveToNotepad: true, ct);
+        }
+
+        // Instant local command router so direct desktop actions feel snappy and work even offline
+        if (TryMatchInstantCommand(userPrompt, out var instantCall, out var instantSummary))
+        {
+            if (instantCall.ToolName.Equals(CanonicalTools.DrawOnScreen, StringComparison.OrdinalIgnoreCase))
+                PhaseChanged?.Invoke(this, NotchActivityPhase.Drawing);
+
+            var res = await _tools.ExecuteAsync(instantCall, SafetyMode, ct: ct);
+            ToolExecuted?.Invoke(this, res);
+            var msg = res.Success ? $"{instantSummary} ({res.Output})" : res.Output;
+            AssistantTextDelta?.Invoke(this, msg);
+            if (speakReply && VoiceOutputEnabled)
+                await SpeakNaturallyAsync(res.Success ? instantSummary : res.Output, profile, ct);
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+            return msg;
+        }
+
+        string? screenshotB64 = null;
+        ScreenReadingSnapshot? ocrSnap = null;
+        var enrichedPrompt = userPrompt;
+        if (includeScreenContext)
+        {
+            try
+            {
+                var isLocalOllama = UniversalLlmRouter.IsOllamaProfile(profile);
+                var caps = await _llm.GetCapabilitiesAsync(profile, ct);
+                var needsPixelVision = caps.SupportsVision && (!isLocalOllama || PromptNeedsVisualImage(lower));
+
+                var display = _capture.GetPrimaryDisplay();
+                if (needsPixelVision)
+                {
+                    var maxEdge = isLocalOllama ? Math.Min(profile.MaxImageEdgePx, 640) : profile.MaxImageEdgePx;
+                    var (b64, _, _, capDisplay) = await _capture.CaptureScreenAsync(maxEdge, ct);
+                    screenshotB64 = b64;
+                    display = capDisplay;
+                }
+
+                var fg = _uia.GetForegroundSignature();
+                var controls = _uia.GetInteractiveControls(display, isLocalOllama ? 12 : 28);
+                var ctrlSummary = string.Join("; ", controls.Take(isLocalOllama ? 8 : 14).Select(c =>
+                    $"{c.Name}({c.ControlType}@{(int)c.Bounds.Center.X},{(int)c.Bounds.Center.Y})"));
+
+                var ocrBlock = string.Empty;
+                // Full-screen OCR is expensive (~0.5-2s): only run it when the prompt plausibly needs screen text.
+                var wantsScreenText = _screenReader is not null && PromptNeedsVisualImage(lower);
+                if (wantsScreenText)
+                {
+                    ocrSnap = await _screenReader!.ReadScreenAsync(ct);
+                    ScreenReadCompleted?.Invoke(this, ocrSnap);
+                    if (ocrSnap.Lines.Count > 0)
+                    {
+                        var maxOcrLines = isLocalOllama ? 18 : 32;
+                        ocrBlock = "\n[Live Screen OCR Text (x,y in 0-1000)]:\n" +
+                            string.Join("\n", ocrSnap.Lines.Take(maxOcrLines).Select(l =>
+                                $"({(int)l.Bounds.Center.X},{(int)l.Bounds.Center.Y}) {l.Text}"));
+                    }
+                }
+
+                enrichedPrompt = $"[Foreground: {fg.ProcessName} - \"{fg.WindowTitle}\"]\n[UIA Controls: {ctrlSummary}]{ocrBlock}\n\nUser request: {userPrompt}";
+            }
+            catch { }
+        }
+
+        _history.Add(new ChatMessage("user", enrichedPrompt, screenshotB64));
+        TrimHistory();
+
+        var ttsKey = ResolveTtsApiKey(profile);
+        var combinedReply = new StringBuilder();
+        var streamedAnySpeech = false;
+
+        if (speakReply && VoiceOutputEnabled)
+            _audio.StopSpeaking();
+
+        // Multi-step ReAct agentic loop (up to 5 rounds of tool execution + observation)
+        const int maxRounds = 5;
+        for (var round = 0; round < maxRounds; round++)
+        {
+            var roundReply = new StringBuilder();
+            var speechBuffer = new StringBuilder();
+            var pendingCalls = new List<ToolCallRequest>();
+
+            await foreach (var chunk in _llm.StreamChatAsync(profile, _history, BuildToolsSchemaJson(), ct))
+            {
+                if (!string.IsNullOrEmpty(chunk.Error))
+                {
+                    // Smart offline desktop-reading fallback when user asks about the screen without a connected LLM
+                    if (ocrSnap is not null && ocrSnap.Lines.Count > 0 &&
+                        (lower.Contains("screen") || lower.Contains("explain") || lower.Contains("read") || lower.Contains("summarize") || lower.Contains("looking at")))
+                    {
+                        var offlineDigest = $"Here's what I read on {ocrSnap.Foreground.ProcessName} ({ocrSnap.Foreground.WindowTitle}):\n" +
+                            string.Join(" ", ocrSnap.Lines.Take(8).Select(l => l.Text));
+                        AssistantTextDelta?.Invoke(this, offlineDigest);
+                        if (speakReply && VoiceOutputEnabled)
+                            await SpeakNaturallyAsync(offlineDigest, profile, ct);
+                        PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+                        return offlineDigest;
+                    }
+
+                    var errReply = $"I couldn't reach {profile.Name}. Open Settings to pick a model, or use offline commands like read screen, find text, open notepad, draw circle, or show 3D engine.";
+                    if (speakReply && VoiceOutputEnabled)
+                        await SpeakNaturallyAsync(errReply, profile, ct);
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+                    return $"Could not reach {profile.Name} ({profile.BaseUrl}): {chunk.Error}\n\nOpen Settings (⚙) for 1-click OpenAI, Gemini, Claude, OpenRouter, Ollama, or LM Studio presets. Offline commands like \"read screen\", \"find ...\", \"note ...\", \"draw circle\", and \"show 3d engine\" work right now.";
+                }
+
+                if (!string.IsNullOrEmpty(chunk.DeltaText))
+                {
+                    roundReply.Append(chunk.DeltaText);
+                    combinedReply.Append(chunk.DeltaText);
+                    AssistantTextDelta?.Invoke(this, chunk.DeltaText);
+
+                    if (speakReply && VoiceOutputEnabled)
+                    {
+                        speechBuffer.Append(chunk.DeltaText);
+                        while (TryPopCompleteSentence(speechBuffer, out var sentence))
+                        {
+                            var clean = CleanTextForSpeech(sentence);
+                            if (!string.IsNullOrWhiteSpace(clean))
+                            {
+                                streamedAnySpeech = true;
+                                PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
+                                _audio.EnqueueSpeech(clean, AudioConfig, ttsKey);
+                            }
+                        }
+                    }
+                }
+                if (chunk.CompletedToolCall is not null)
+                    pendingCalls.Add(chunk.CompletedToolCall);
+            }
+
+            if (speakReply && VoiceOutputEnabled && speechBuffer.Length > 0)
+            {
+                var tail = CleanTextForSpeech(speechBuffer.ToString());
+                if (!string.IsNullOrWhiteSpace(tail))
+                {
+                    streamedAnySpeech = true;
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
+                    _audio.EnqueueSpeech(tail, AudioConfig, ttsKey);
+                }
+            }
+
+            var roundText = roundReply.ToString().Trim();
+            if (!string.IsNullOrWhiteSpace(roundText))
+                _history.Add(new ChatMessage("assistant", roundText));
+
+            if (pendingCalls.Count == 0)
+                break;
+
+            var pausedForApproval = false;
+            var toolObservations = new StringBuilder();
+            foreach (var call in pendingCalls)
+            {
+                if (call.ToolName.Equals(CanonicalTools.DrawOnScreen, StringComparison.OrdinalIgnoreCase))
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.Drawing);
+                else
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.AgentWorking);
+
+                var result = await _tools.ExecuteAsync(call, SafetyMode, ct: ct);
+                ToolExecuted?.Invoke(this, result);
+                toolObservations.AppendLine($"[Tool {call.ToolName} ({(result.Success ? "OK" : "ERR")})]: {result.Output}");
+                if (result.PendingApproval) pausedForApproval = true;
+            }
+
+            _history.Add(new ChatMessage("system", toolObservations.ToString().Trim()));
+            if (pausedForApproval) break;
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
+        }
+
+        var fullReply = combinedReply.ToString().Trim();
+        if (speakReply && VoiceOutputEnabled && !streamedAnySpeech && !string.IsNullOrWhiteSpace(fullReply))
+            await SpeakNaturallyAsync(fullReply, profile, ct);
+
+        PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+        return fullReply;
+    }
+
+    private string? ResolveTtsApiKey(ProviderProfile? profile)
+    {
+        if (AudioConfig.TtsBackend == TtsBackend.ElevenLabs)
+            return _secrets.ReadSecret("audio:elevenlabs");
+
+        var key = _secrets.ReadSecret("audio:tts");
+        if (string.IsNullOrWhiteSpace(key) && profile is not null)
+            key = _secrets.ReadSecret(profile.SecretKeyId);
+        return key;
+    }
+
+    public static bool TryPopCompleteSentence(StringBuilder buffer, out string sentence)
+    {
+        sentence = string.Empty;
+        if (buffer.Length < 18) return false;
+        var text = buffer.ToString();
+        for (var i = 12; i < text.Length; i++)
+        {
+            var c = text[i];
+            var isBoundary = c == '\n' ||
+                ((c is '.' or '!' or '?') && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1])));
+            if (isBoundary)
+            {
+                sentence = text[..(i + 1)].Trim();
+                buffer.Remove(0, i + 1);
+                return sentence.Length > 0;
+            }
+        }
+        return false;
+    }
+
+    public async Task SpeakNaturallyAsync(string text, ProviderProfile? profile = null, CancellationToken ct = default)
+    {
+        if (!VoiceOutputEnabled || string.IsNullOrWhiteSpace(text)) return;
+        var clean = CleanTextForSpeech(text);
+        if (string.IsNullOrWhiteSpace(clean)) return;
+        await _audio.SpeakAsync(clean, AudioConfig, ResolveTtsApiKey(profile), ct);
+    }
+
+    private static bool PromptNeedsVisualImage(string lowerPrompt)
+    {
+        string[] visualCues =
+        [
+            "screen", "look", "see", "show", "click", "draw", "circle", "box", "arrow",
+            "highlight", "explain", "here", "this", "window", "page", "image", "photo",
+            "picture", "icon", "button", "color", "chart", "graph", "diagram", "error", "ui", "looking at"
+        ];
+        return visualCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
+    }
+
+    public static string CleanTextForSpeech(string markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return string.Empty;
+        var s = System.Text.RegularExpressions.Regex.Replace(markdown, @"<think>[\s\S]*?</think>", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"```[\s\S]*?```", " code snippet ");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"`([^`]+)`", "$1");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\[([^\]]+)\]\([^\)]+\)", "$1");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"[#*_~>]+", " ");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ").Trim();
+        return s.Length > 600 ? s[..600] : s;
+    }
+
+    private void TrimHistory()
+    {
+        // Preserve system prompt at index 0 and keep the latest 24 turns so long sessions stay lean
+        while (_history.Count > 25)
+            _history.RemoveAt(1);
+    }
+
+    private void EnsureSystemPrompt()
+    {
+        if (_history.Count > 0) return;
+        var memories = _db.LoadAllMemory();
+        var memBlock = memories.Count == 0
+            ? string.Empty
+            : "\nStanding Context:\n" + string.Join("\n", memories.Where(kv => !kv.Key.StartsWith("config:")).Take(12).Select(kv => $"- {kv.Key}: {kv.Value}"));
+
+        _history.Add(new ChatMessage("system", $"""
+            You are Auther, a refined, warm, desktop-reading AI agentic companion for Windows.
+            You can read every word on the user's screen via live OCR + vision, speak naturally in studio voice,
+            draw animated pen marks and reading highlights in 0-1000 screen coordinates, pop out a Floating Ink Notepad,
+            open DaVinci 3D Studio explainers, click/type across apps, invoke 128+ MCP integrations, and launch background agents.
+            Be concise, warm, and conversational (your replies are spoken aloud!). Never claim an action succeeded unless a tool confirmed it.
+            {memBlock}
+            """));
+    }
+
+    private static bool TryMatchInstantCommand(string prompt, out ToolCallRequest call, out string summary)
+    {
+        var trimmed = prompt.Trim();
+        var lower = trimmed.ToLowerInvariant();
+        var id = Guid.NewGuid().ToString("N")[..8];
+
+        if (lower is "clear" or "clear screen" or "clear drawing" or "clear overlay")
+        {
+            call = new ToolCallRequest(id, CanonicalTools.DrawOnScreen, """{"elements":[{"type":"clear"}]}""");
+            summary = "Cleared the screen overlay.";
+            return true;
+        }
+
+        if ((lower.StartsWith("find ") || lower.StartsWith("locate ")) && trimmed.Length > 5)
+        {
+            var query = trimmed[(trimmed.IndexOf(' ') + 1)..].Trim();
+            call = new ToolCallRequest(id, CanonicalTools.ReadScreenText, JsonSerializer.Serialize(new { query }));
+            summary = $"Scanning screen for {query}.";
+            return true;
+        }
+
+        if (lower.StartsWith("open ") && trimmed.Length > 5)
+        {
+            var app = trimmed[5..].Trim();
+            var args = JsonSerializer.Serialize(new { app_name = app });
+            call = new ToolCallRequest(id, CanonicalTools.OpenOrFocusApp, args);
+            summary = $"Opening {app}.";
+            return true;
+        }
+
+        if ((lower.StartsWith("search ") || lower.StartsWith("google ")) && trimmed.Length > 7)
+        {
+            var query = trimmed[(trimmed.IndexOf(' ') + 1)..].Trim();
+            var args = JsonSerializer.Serialize(new { query, open_in_chrome = true });
+            call = new ToolCallRequest(id, CanonicalTools.GoogleSearch, args);
+            summary = $"Searching for {query}.";
+            return true;
+        }
+
+        if (lower.StartsWith("note ") || lower.StartsWith("write note ") || lower.StartsWith("notepad") || lower.Contains("pop out a notepad") || lower.Contains("open ink note"))
+        {
+            var body = lower.StartsWith("write note ") ? trimmed[11..].Trim()
+                : lower.StartsWith("note ") ? trimmed[5..].Trim()
+                : lower.StartsWith("notepad ") ? trimmed[8..].Trim()
+                : "Auther Ink Note\n\n- Ready for live notes, checklists, and AI summaries.\n- Click any pastel paper swatch above to change paper stock.";
+            var args = JsonSerializer.Serialize(new { action = "open", title = "Auther Ink Note", markdown_content = body, append = false });
+            call = new ToolCallRequest(id, CanonicalTools.ManageNotepad, args);
+            summary = "Popped out the Ink Notepad and wrote your note.";
+            return true;
+        }
+
+        if (lower.StartsWith("draw ") || lower.StartsWith("circle ") || lower.StartsWith("highlight "))
+        {
+            object[] elements;
+            if (lower.StartsWith("highlight ") && trimmed.Length > 10)
+            {
+                var target = trimmed[10..].Trim();
+                elements = [new { type = "highlight", target_text = target, x = 350, y = 400, w = 260, h = 44, color = "#F5A623", label = target }];
+            }
+            else if (lower.Contains("box") || lower.Contains("rect") || lower.Contains("square"))
+            {
+                elements =
+                [
+                    new { type = "box", x = 350, y = 320, w = 300, h = 220, color = "#2D5BE3", label = trimmed },
+                    new { type = "arrow", from_x = 220, from_y = 260, to_x = 345, to_y = 325, color = "#FF3B30" }
+                ];
+            }
+            else if (lower.Contains("arrow"))
+            {
+                elements =
+                [
+                    new { type = "arrow", from_x = 280, from_y = 360, to_x = 640, to_y = 520, color = "#FF3B30", label = trimmed }
+                ];
+            }
+            else
+            {
+                elements =
+                [
+                    new { type = "circle", x = 500, y = 500, radius = 64, color = "#2D5BE3", label = trimmed },
+                    new { type = "arrow", from_x = 340, from_y = 370, to_x = 468, to_y = 472, color = "#FF3B30" }
+                ];
+            }
+            var args = JsonSerializer.Serialize(new { caption = trimmed, elements });
+            call = new ToolCallRequest(id, CanonicalTools.DrawOnScreen, args);
+            summary = $"Drew visual guide: {trimmed}.";
+            return true;
+        }
+
+        if (lower.Contains("3d") && (lower.Contains("show") || lower.Contains("open") || lower.Contains("engine") || lower.Contains("gpu") || lower.Contains("neural") || lower.Contains("solar")))
+        {
+            var preset = lower.Contains("neural") || lower.Contains("transformer") ? "neural_network"
+                : lower.Contains("gpu") || lower.Contains("shader") ? "gpu_pipeline"
+                : lower.Contains("solar") || lower.Contains("orbit") ? "solar_system"
+                : "turbofan_engine";
+            call = new ToolCallRequest(id, CanonicalTools.Show3DExplainer, JsonSerializer.Serialize(new { preset }));
+            summary = $"Opened DaVinci 3D Studio ({preset}).";
+            return true;
+        }
+
+        if (lower.StartsWith("click ") && trimmed.Length > 6)
+        {
+            var target = trimmed[6..].Trim();
+            call = new ToolCallRequest(id, CanonicalTools.ClickUiElement, JsonSerializer.Serialize(new { target_name = target, button = "left" }));
+            summary = $"Clicking {target}.";
+            return true;
+        }
+
+        if (lower.StartsWith("type ") && trimmed.Length > 5)
+        {
+            var text = trimmed[5..];
+            call = new ToolCallRequest(id, CanonicalTools.TypeTextOrHotkey, JsonSerializer.Serialize(new { text }));
+            summary = "Typed text into active window.";
+            return true;
+        }
+
+        call = default!;
+        summary = string.Empty;
+        return false;
+    }
+
+    public static string BuildToolsSchemaJson() => JsonSerializer.Serialize(new object[]
+    {
+        MakeTool(CanonicalTools.ReadScreenText, "Read all visible text and 0-1000 coordinates on the active desktop screen via live OCR. Pass optional { query } to locate and highlight specific text.",
+            """{"type":"object","properties":{"query":{"type":"string","description":"Optional text to locate on screen"}},"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.DrawOnScreen, "Draw animated pen strokes (pointer, box, arrow, circle, highlight, clear) in 0-1000 coordinates or by { target_text }.",
+            """{"type":"object","properties":{"caption":{"type":"string"},"elements":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["pointer","box","arrow","circle","highlight","clear"]},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"radius":{"type":"number"},"label":{"type":"string"},"color":{"type":"string"},"target_text":{"type":"string"}},"required":["type"],"additionalProperties":true}}},"required":["elements"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.ClickUiElement, "Click a UI element by target_name (uses UIA + live OCR text lookup) or normalized (x,y) coordinates.",
+            """{"type":"object","properties":{"target_name":{"type":"string","description":"Visible name/text of the control"},"x":{"type":"number","description":"Normalized 0-1000 X (used when no target_name)"},"y":{"type":"number","description":"Normalized 0-1000 Y (used when no target_name)"},"button":{"type":"string","enum":["left","right","double"],"default":"left"}},"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.TypeTextOrHotkey, "Type Unicode text into the focused control, or dispatch a keyboard hotkey chord.",
+            """{"type":"object","properties":{"text":{"type":"string","description":"Text to type"},"keys":{"type":"array","items":{"type":"string"},"description":"Hotkey chord e.g. [\"ctrl\",\"s\"]"}},"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.OpenOrFocusApp, "Open or focus a Windows application by name (e.g. \"notepad\", \"chrome\").",
+            """{"type":"object","properties":{"app_name":{"type":"string"}},"required":["app_name"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.SwitchScreenOrWindow, "Switch focus between windows, monitors, or virtual desktops.",
+            """{"type":"object","properties":{"mode":{"type":"string","enum":["focus_window","move_monitor","virtual_desktop_next","virtual_desktop_prev"]},"target":{"type":"string","description":"Window title substring for focus_window"}},"required":["mode"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.DragAndDrop, "Drag from one normalized 0-1000 screen point to another.",
+            """{"type":"object","properties":{"from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"}},"required":["from_x","from_y","to_x","to_y"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.ManageNotepad, "Open, update, append, or close a floating Ink Note.",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["open","update","append","close"]},"notepad_id":{"type":"string"},"title":{"type":"string"},"markdown_content":{"type":"string"},"append":{"type":"boolean"}},"required":["action"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.GoogleSearch, "Open a Google search in Chrome for a query.",
+            """{"type":"object","properties":{"query":{"type":"string"},"open_in_chrome":{"type":"boolean","default":true}},"required":["query"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.CreateWindowsShortcut, "Create a Windows shortcut (.url) on the Desktop or in the Start Menu.",
+            """{"type":"object","properties":{"name":{"type":"string"},"target":{"type":"string","description":"URL or file path the shortcut opens"},"arguments":{"type":"string"},"hotkey":{"type":"string"},"location":{"type":"string","enum":["desktop","start_menu"],"default":"desktop"}},"required":["name","target"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.CreateFilesOrCode, "Write one or more files under a project directory (deliverables, code, notes). File paths must stay inside project_dir.",
+            """{"type":"object","properties":{"project_dir":{"type":"string","description":"Absolute directory to write into"},"files":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string","description":"Relative path inside project_dir"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}},"open_in_vscode":{"type":"boolean"}},"required":["project_dir","files"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.Show3DExplainer, "Open an interactive DaVinci 3D Studio explainer (preset or custom parts JSON).",
+            """{"type":"object","properties":{"preset":{"type":"string","enum":["turbofan_engine","neural_network","gpu_pipeline","solar_system"]},"parts":{"type":"array","description":"Custom Scene3D parts JSON (overrides preset)"}},"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.SpawnAgent, "Launch an autonomous background job with its own persistent workspace.",
+            """{"type":"object","properties":{"goal":{"type":"string","description":"The task for the background agent"},"title":{"type":"string"}},"required":["goal"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.GuideTask, "Start a live step-by-step walkthrough: shows the first instruction on screen and verifies progress each turn.",
+            """{"type":"object","properties":{"goal":{"type":"string","description":"The overall task the user is being guided through"},"first_step":{"type":"object","properties":{"instruction":{"type":"string"},"target":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]},"target_label":{"type":"string"}},"required":["instruction"],"additionalProperties":false}},"required":["goal","first_step"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.ReportGuideStep, "Report the outcome of the current guided step during a guide check turn.",
+            """{"type":"object","properties":{"status":{"type":"string","enum":["done","not_yet","goal_complete","stuck"]},"feedback":{"type":"string"},"next_step":{"type":"object","properties":{"instruction":{"type":"string"},"target":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]},"target_label":{"type":"string"}},"required":["instruction"],"additionalProperties":false}},"required":["status"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.McpCall, "Invoke a tool on a connected open MCP server (server_id, tool_name, arguments).",
+            """{"type":"object","properties":{"server_id":{"type":"string"},"tool_name":{"type":"string"},"arguments":{"type":"object"}},"required":["server_id","tool_name"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.BrowserAction, "Act in the user's signed-in Chrome via the Auther extension bridge. Read ops: tabs, snapshot, extract, screenshot, open. Mutating ops (click, type, submit...) require approval.",
+            """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot","click","type","submit","send","delete","dialog","evaluate","navigate"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {query} for snapshot)"}},"required":["operation"],"additionalProperties":false}""")
+    });
+
+    private static object MakeTool(string name, string description, string? parametersJson = null) => new
+    {
+        type = "function",
+        function = new
+        {
+            name,
+            description,
+            parameters = parametersJson is not null
+                ? JsonSerializer.Deserialize<JsonElement>(parametersJson)
+                : JsonSerializer.SerializeToElement(new { type = "object", additionalProperties = true })
+        }
+    };
+}

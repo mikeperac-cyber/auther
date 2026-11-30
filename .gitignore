@@ -7,6 +7,18 @@ coverage/
 .env*
 !.env.example
 src-tauri/target/
+legacy/src-tauri/target/
 aether_workspace/
-src-tauri/target/
 .superpowers/
+
+# .NET build output
+bin/
+obj/
+*.user
+.vs/
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Rust (legacy)
+**/target/

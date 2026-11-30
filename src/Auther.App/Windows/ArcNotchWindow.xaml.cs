@@ -1,0 +1,662 @@
+using Auther.App.Shell;
+using Auther.Contracts;
+using Auther.Platform;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace Auther.App.Windows;
+
+public sealed partial class ArcNotchWindow : Window
+{
+    private readonly App _app;
+    private readonly DispatcherTimer _waveTimer;
+    private Studio3DWindow? _studioWindow;
+    private WorkShelfWindow? _workShelfWindow;
+    private SettingsWindow? _settingsWindow;
+    private TextBlock? _streamingBubbleText;
+    private ApprovalRequest? _pendingInlineApproval;
+    private CancellationTokenSource? _readCts;
+    private CancellationTokenSource? _listenCts;
+    private bool _isExpanded;
+    private bool _isListeningVoice;
+    private bool _isDictatingToggle;
+    private bool _waveformActive;
+    private bool _isSpeaking;
+    private bool _pointerOverCard;
+    private bool _turnInProgress;
+    private bool _userCollapsedDuringTurn;
+    private double _waveTick;
+    private int _safetyIndex;
+    private readonly DispatcherTimer _autoCollapseTimer;
+
+    private static readonly (SafetyMode Mode, string Label, Color Bg, Color Fg)[] SafetyModes =
+    [
+        (SafetyMode.VoiceAuto, "Voice Auto", Color.FromArgb(32, 59, 130, 246), Color.FromArgb(255, 147, 197, 253)),
+        (SafetyMode.ConfirmEvery, "Confirm Every", Color.FromArgb(40, 245, 158, 11), Color.FromArgb(255, 252, 211, 77)),
+        (SafetyMode.TutorOnly, "Tutor Only", Color.FromArgb(40, 31, 138, 76), Color.FromArgb(255, 134, 239, 172))
+    ];
+
+    public ArcNotchWindow(App app)
+    {
+        _app = app;
+        InitializeComponent();
+        RefreshHeaderMeta();
+        ConfigureIslandWindow();
+
+        _waveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
+        _waveTimer.Tick += OnWaveTick;
+
+        // HeyClicky-style ambient notch: the sheet self-collapses a few seconds after the
+        // reply finishes speaking, instead of staying dropped open forever.
+        _autoCollapseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        _autoCollapseTimer.Tick += (_, _) => TryAutoCollapse();
+
+        DropdownCard.PointerEntered += (_, _) => { _pointerOverCard = true; _autoCollapseTimer.Stop(); };
+        DropdownCard.PointerExited += (_, _) => { _pointerOverCard = false; if (_isExpanded) ScheduleAutoCollapse(); };
+
+        _app.OneBrain.PhaseChanged += (_, phase) => DispatcherQueue.TryEnqueue(() => UpdatePhase(phase));
+        _app.Audio.SpeakingStateChanged += (_, speaking) => DispatcherQueue.TryEnqueue(() =>
+        {
+            _isSpeaking = speaking;
+            if (speaking) UpdatePhase(NotchActivityPhase.Speaking);
+            else if (StatusText.Text == "Speaking") UpdatePhase(NotchActivityPhase.Idle);
+        });
+        _app.OneBrain.ScreenReadCompleted += (_, snap) => DispatcherQueue.TryEnqueue(() =>
+        {
+            var title = string.IsNullOrWhiteSpace(snap.Foreground.ProcessName) ? "Desktop" : snap.Foreground.ProcessName;
+            ScreenContextLabel.Text = $"Read: {title} ({snap.Lines.Count} lines)";
+        });
+        _app.OneBrain.AssistantTextDelta += (_, delta) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isExpanded && _turnInProgress && !_userCollapsedDuringTurn) SetExpanded(true);
+            _streamingBubbleText ??= AddSpeechBubble(string.Empty, isUser: false);
+            _streamingBubbleText.Text += delta;
+            FeedScroll.ChangeView(null, FeedScroll.ScrollableHeight + 200, null);
+        });
+        _app.ToolExecutor.Scene3DRequested += (_, scene) => DispatcherQueue.TryEnqueue(() =>
+        {
+            AddActivityRow("\uF158", $"Opened 3D Studio · {scene.Title}", Color.FromArgb(255, 215, 229, 255), Color.FromArgb(255, 27, 58, 140));
+            OpenStudio3D();
+        });
+        _app.ToolExecutor.ApprovalRequested += (_, req) => DispatcherQueue.TryEnqueue(() =>
+        {
+            _pendingInlineApproval = req;
+            InlineApprovalTitle.Text = $"Approve {req.ToolName}?";
+            InlineApprovalDetail.Text = req.Summary;
+            InlineApprovalCard.Visibility = Visibility.Visible;
+            UpdatePhase(NotchActivityPhase.ApprovalWaiting);
+            SetExpanded(true);
+            AddActivityRow("\uE7BA", $"Needs approval: {req.ToolName}", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
+        });
+        _app.Hotkeys.WakeTriggered += (_, _) => DispatcherQueue.TryEnqueue(OpenAndFocusSheet);
+    }
+
+    public void OpenAndFocusSheet()
+    {
+        try { AppWindow.Show(true); } catch { }
+        SetExpanded(true);
+        Win32WindowHelper.ActivateWindow(WindowNative.GetWindowHandle(this));
+        PromptBox.Focus(FocusState.Programmatic);
+    }
+
+    public void RefreshActiveModelDisplay() => RefreshHeaderMeta();
+
+    public void TriggerReadScreenAloud() => OnReadScreenClicked(this, new RoutedEventArgs());
+    public void OpenWorkShelfWindow() => OnOpenWorkShelf(this, new RoutedEventArgs());
+    public void OpenSettingsWindow(string? section = null)
+    {
+        if (_settingsWindow is null)
+        {
+            _settingsWindow = new SettingsWindow(_app);
+            _settingsWindow.Closed += (_, _) =>
+            {
+                _settingsWindow = null;
+                RefreshHeaderMeta();
+            };
+        }
+        if (!string.IsNullOrWhiteSpace(section))
+            _settingsWindow.OpenSection(section);
+        _settingsWindow.Activate();
+    }
+
+    private void ConfigureIslandWindow()
+    {
+        TransparentBackdrop.MakeBorderlessTransparent(this, clickThrough: false);
+        ApplyCaptureAffinity();
+        ResizeIslandWindow();
+    }
+
+    public void ApplyCaptureAffinity()
+    {
+        try
+        {
+            Win32WindowHelper.SetExcludeFromCapture(WindowNative.GetWindowHandle(this), _app.Preferences.ExcludeFromCapture);
+        }
+        catch { }
+    }
+
+    private void RefreshHeaderMeta()
+    {
+        ModelLabel.Text = $"{_app.ActiveProfile.Name} · {_app.ActiveProfile.ModelId}";
+        var cfg = _app.OneBrain.AudioConfig;
+        var activeId = cfg.TtsBackend switch
+        {
+            TtsBackend.KokoroLocalNeural => cfg.KokoroVoiceId,
+            TtsBackend.ElevenLabs => cfg.ElevenLabsVoiceId,
+            TtsBackend.OpenAiCompatible => cfg.TtsVoice,
+            _ => cfg.LocalVoiceName
+        };
+        var voiceName = VoiceCatalog.Find(cfg.TtsBackend, activeId)?.DisplayName
+            ?? (string.IsNullOrWhiteSpace(activeId) ? "System" : activeId);
+        var engineTag = cfg.TtsBackend switch
+        {
+            TtsBackend.KokoroLocalNeural => "Neural",
+            TtsBackend.ElevenLabs => "11Labs",
+            TtsBackend.OpenAiCompatible => "API",
+            _ => "Win"
+        };
+        ActiveVoiceChipText.Text = $"{voiceName} · {engineTag}";
+
+        try
+        {
+            var fg = _app.Uia.GetForegroundSignature();
+            if (!string.IsNullOrWhiteSpace(fg.ProcessName) &&
+                !fg.ProcessName.Equals("Auther.App", StringComparison.OrdinalIgnoreCase))
+            {
+                ScreenContextLabel.Text = $"Seeing: {fg.ProcessName}";
+            }
+        }
+        catch { }
+    }
+
+    private void ResizeIslandWindow()
+    {
+        var display = _app.Capture.GetPrimaryDisplay();
+        var scale = display.ScaleFactor;
+        var dipW = _isExpanded ? 560 : 376;
+        var dipH = _isExpanded ? (_pendingInlineApproval is not null ? 492 : 426) : 54;
+        var pxW = TransparentBackdrop.DipToPx(dipW, scale);
+        var pxH = TransparentBackdrop.DipToPx(dipH, scale);
+        var x = display.OriginX + Math.Max(0, (display.WidthPx - pxW) / 2);
+        var y = display.OriginY + 8;
+        AppWindow.MoveAndResize(new RectInt32(x, y, pxW, pxH));
+    }
+
+    private void SetExpanded(bool expanded)
+    {
+        _isExpanded = expanded;
+        DropdownCard.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        ChevronIcon.Glyph = expanded ? "\uE70E" : "\uE70D";
+        RefreshHeaderMeta();
+        ResizeIslandWindow();
+        if (expanded)
+        {
+            Win32WindowHelper.ActivateWindow(WindowNative.GetWindowHandle(this));
+            PromptBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnWaveTick(object? sender, object e)
+    {
+        if (!_waveformActive) return;
+        _waveTick += 0.45;
+        WaveBar1.Height = 5 + 9 * Math.Abs(Math.Sin(_waveTick));
+        WaveBar2.Height = 6 + 11 * Math.Abs(Math.Sin(_waveTick + 0.8));
+        WaveBar3.Height = 7 + 12 * Math.Abs(Math.Sin(_waveTick + 1.6));
+        WaveBar4.Height = 6 + 11 * Math.Abs(Math.Sin(_waveTick + 2.4));
+        WaveBar5.Height = 5 + 9 * Math.Abs(Math.Sin(_waveTick + 3.2));
+    }
+
+    private TextBlock AddSpeechBubble(string text, bool isUser)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            Foreground = new SolidColorBrush(isUser ? Color.FromArgb(255, 14, 23, 42) : Color.FromArgb(255, 242, 242, 247)),
+            FontFamily = new FontFamily("Segoe UI Variable Text"),
+            FontSize = 12.5,
+            LineHeight = 18,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var bubble = new Border
+        {
+            Background = isUser
+                ? (Brush)Application.Current.Resources["IceGelGradientBrush"]
+                : new SolidColorBrush(Color.FromArgb(255, 39, 39, 46)),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(13, 8, 13, 8),
+            HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            MaxWidth = 450,
+            Child = tb
+        };
+        BubblesStack.Children.Add(bubble);
+        TrimFeed();
+        FeedScroll.ChangeView(null, FeedScroll.ScrollableHeight + 200, null);
+        return tb;
+    }
+
+    private void AddActivityRow(string glyph, string label, Color tileBg, Color tileFg)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(2, 2, 0, 2) };
+        row.Children.Add(new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(tileBg),
+            Child = new FontIcon { Glyph = glyph, FontSize = 11, Foreground = new SolidColorBrush(tileFg) }
+        });
+        row.Children.Add(new TextBlock
+        {
+            Text = $"{label}  ·  {DateTime.Now:t}",
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 165, 165, 175)),
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        BubblesStack.Children.Add(row);
+        TrimFeed();
+        FeedScroll.ChangeView(null, FeedScroll.ScrollableHeight + 200, null);
+    }
+
+    private void TrimFeed()
+    {
+        while (BubblesStack.Children.Count > 14)
+            BubblesStack.Children.RemoveAt(0);
+    }
+
+    private void OnSheetDotGridSizeChanged(object sender, SizeChangedEventArgs e) =>
+        DotGridHelper.Render(SheetDotGrid, e.NewSize.Width, e.NewSize.Height, spacing: 20.0);
+
+    private void ScheduleAutoCollapse()
+    {
+        if (!_isExpanded) return;
+        _autoCollapseTimer.Stop();
+        _autoCollapseTimer.Start();
+    }
+
+    private void TryAutoCollapse()
+    {
+        _autoCollapseTimer.Stop();
+        if (!_isExpanded) return;
+        if (_pointerOverCard || _isSpeaking || _turnInProgress || _isListeningVoice || _isDictatingToggle) return;
+        if (_pendingInlineApproval is not null) return;
+        if (StatusText.Text is not ("Auther" or "Speaking")) return;
+        SetExpanded(false);
+        _userCollapsedDuringTurn = false;
+    }
+
+    private void UpdatePhase(NotchActivityPhase phase)
+    {
+        if (phase == NotchActivityPhase.Idle)
+            ScheduleAutoCollapse();
+        else
+            _autoCollapseTimer.Stop();
+
+        StatusText.Text = phase switch
+        {
+            NotchActivityPhase.Idle => "Auther",
+            NotchActivityPhase.Thinking => "Thinking",
+            NotchActivityPhase.Speaking => "Speaking",
+            NotchActivityPhase.Listening => "Listening",
+            NotchActivityPhase.Dictating => "Dictating",
+            NotchActivityPhase.Drawing => "Drawing",
+            NotchActivityPhase.AgentWorking => "Agent",
+            NotchActivityPhase.ApprovalWaiting => "Approve",
+            _ => "Auther"
+        };
+
+        var showWave = phase is NotchActivityPhase.Speaking or NotchActivityPhase.Listening or NotchActivityPhase.Dictating;
+        _waveformActive = showWave;
+        WaveformPanel.Visibility = showWave ? Visibility.Visible : Visibility.Collapsed;
+        if (showWave && !_waveTimer.IsEnabled) _waveTimer.Start();
+        else if (!showWave && _waveTimer.IsEnabled) _waveTimer.Stop();
+
+        PhaseDot.Visibility = (!showWave && phase != NotchActivityPhase.Idle) ? Visibility.Visible : Visibility.Collapsed;
+        PhaseDot.Fill = new SolidColorBrush(phase switch
+        {
+            NotchActivityPhase.Listening => Color.FromArgb(255, 255, 59, 48),
+            NotchActivityPhase.Speaking => Color.FromArgb(255, 56, 189, 248),
+            NotchActivityPhase.Dictating => Color.FromArgb(255, 52, 211, 153),
+            NotchActivityPhase.Thinking or NotchActivityPhase.AgentWorking => Color.FromArgb(255, 144, 184, 255),
+            NotchActivityPhase.Drawing or NotchActivityPhase.Guiding => Color.FromArgb(255, 255, 59, 48),
+            NotchActivityPhase.ApprovalWaiting => Color.FromArgb(255, 251, 191, 36),
+            _ => Color.FromArgb(255, 56, 189, 248)
+        });
+    }
+
+    public void CancelActiveReading()
+    {
+        try { _readCts?.Cancel(); } catch { }
+        try { _listenCts?.Cancel(); } catch { }
+    }
+
+    private async void OnReadScreenClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _readCts?.Cancel();
+            _readCts?.Dispose();
+            _readCts = new CancellationTokenSource();
+            var ct = _readCts.Token;
+
+            if (!_isExpanded) SetExpanded(true);
+            AddActivityRow("\uE736", "Reading desktop screen aloud with live spotlight", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
+            _streamingBubbleText = null;
+            await _app.OneBrain.ReadScreenAloudAsync(_app.ActiveProfile, saveToNotepad: false, ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AddSpeechBubble($"Screen reading hit an issue: {ex.Message}", isUser: false); }
+        finally { _streamingBubbleText = null; }
+    }
+
+    private async void OnExplainScreenClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            PromptBox.Text = "Explain what I am looking at on my screen right now and highlight the key point.";
+            await SubmitAskAsync();
+        }
+        catch { }
+    }
+
+    private async void OnQuickChipClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is Button btn && btn.Tag is string prompt)
+            {
+                PromptBox.Text = prompt;
+                await SubmitAskAsync();
+            }
+        }
+        catch { }
+    }
+
+    private async void OnInlineApproveClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_pendingInlineApproval is null) return;
+            var id = _pendingInlineApproval.Id;
+            var tool = _pendingInlineApproval.ToolName;
+            _pendingInlineApproval = null;
+            InlineApprovalCard.Visibility = Visibility.Collapsed;
+            ResizeIslandWindow();
+            AddActivityRow("\uE73E", $"Approved {tool}", Color.FromArgb(255, 211, 240, 220), Color.FromArgb(255, 29, 90, 51));
+            await _app.Jobs.ResolveApprovalAsync(new ApprovalDecision(id, ApprovalDecisionKind.Approve), _app.OneBrain.SafetyMode);
+            UpdatePhase(NotchActivityPhase.Idle);
+        }
+        catch { UpdatePhase(NotchActivityPhase.Idle); }
+    }
+
+    private async void OnInlineCancelClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_pendingInlineApproval is null) return;
+            var id = _pendingInlineApproval.Id;
+            var tool = _pendingInlineApproval.ToolName;
+            _pendingInlineApproval = null;
+            InlineApprovalCard.Visibility = Visibility.Collapsed;
+            ResizeIslandWindow();
+            AddActivityRow("\uE711", $"Cancelled {tool}", Color.FromArgb(255, 251, 214, 227), Color.FromArgb(255, 122, 31, 53));
+            await _app.Jobs.ResolveApprovalAsync(new ApprovalDecision(id, ApprovalDecisionKind.Cancel), _app.OneBrain.SafetyMode);
+            UpdatePhase(NotchActivityPhase.Idle);
+        }
+        catch { UpdatePhase(NotchActivityPhase.Idle); }
+    }
+
+    private void OnToggleVoiceOutputClicked(object sender, RoutedEventArgs e)
+    {
+        _app.Audio.StopSpeaking();
+        _app.OneBrain.VoiceOutputEnabled = !_app.OneBrain.VoiceOutputEnabled;
+        var on = _app.OneBrain.VoiceOutputEnabled;
+        SpeakerGlyph.Glyph = on ? "\uE767" : "\uE74F";
+        SpeakerIconBtn.Background = new SolidColorBrush(on ? Color.FromArgb(30, 59, 130, 246) : Color.FromArgb(0, 0, 0, 0));
+        SpeakerIconBtn.Foreground = new SolidColorBrush(on ? Color.FromArgb(255, 147, 197, 253) : Color.FromArgb(255, 138, 138, 148));
+    }
+
+    private void OnToggleExpandClicked(object sender, RoutedEventArgs e)
+    {
+        var collapsing = _isExpanded;
+        SetExpanded(!_isExpanded);
+        if (collapsing && _turnInProgress) _userCollapsedDuringTurn = true;
+    }
+
+    private async void OnVoiceTalkClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            // Second click while listening immediately ends recording & transcribes right away
+            if (_isListeningVoice)
+            {
+                try { _listenCts?.Cancel(); } catch { }
+                return;
+            }
+
+            _isListeningVoice = true;
+            _listenCts?.Dispose();
+            _listenCts = new CancellationTokenSource();
+            var ct = _listenCts.Token;
+
+            _app.Audio.StopSpeaking();
+            UpdatePhase(NotchActivityPhase.Listening);
+            MicIconBtn.Background = new SolidColorBrush(Color.FromArgb(255, 225, 29, 72));
+            MicIconBtn.Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+            TalkGelLabel.Text = "Listening… (auto-sends on pause)";
+            _app.Audio.PlayChime("wake");
+
+            byte[] wav;
+            try
+            {
+                wav = await _app.Audio.CaptureSpeechWavAsync(_app.OneBrain.AudioConfig, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                wav = _app.Audio.StopRecordingWav();
+            }
+
+            _isListeningVoice = false;
+            MicIconBtn.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            MicIconBtn.Foreground = new SolidColorBrush(Color.FromArgb(255, 212, 212, 220));
+            TalkGelLabel.Text = "Transcribing…";
+            UpdatePhase(NotchActivityPhase.Thinking);
+
+            var transcript = wav.Length > 512
+                ? await _app.Dictation.TranscribeWavAsync(wav, _app.OneBrain.AudioConfig)
+                : string.Empty;
+
+            TalkGelLabel.Text = "Alt + Space to talk";
+
+            if (string.IsNullOrWhiteSpace(transcript))
+            {
+                UpdatePhase(NotchActivityPhase.Idle);
+                SetExpanded(true);
+                AddSpeechBubble("I didn't catch any clear speech — check your selected Microphone in Settings or try speaking closer to the mic.", isUser: false);
+                return;
+            }
+
+            PromptBox.Text = transcript;
+            await SubmitAskAsync();
+        }
+        catch (Exception ex)
+        {
+            _isListeningVoice = false;
+            MicIconBtn.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            MicIconBtn.Foreground = new SolidColorBrush(Color.FromArgb(255, 212, 212, 220));
+            TalkGelLabel.Text = "Alt + Space to talk";
+            UpdatePhase(NotchActivityPhase.Idle);
+            AddSpeechBubble($"Voice input issue: {ex.Message}", isUser: false);
+        }
+    }
+
+    private async void OnQuickDictateClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!_isDictatingToggle)
+            {
+                _isDictatingToggle = true;
+                UpdatePhase(NotchActivityPhase.Dictating);
+                DictateIconBtn.Content = "Stop Dictate";
+                await _app.Dictation.HandleHotkeyAsync(true, _app.OneBrain.AudioConfig);
+                return;
+            }
+
+            _isDictatingToggle = false;
+            DictateIconBtn.Content = "Dictate";
+            var inserted = await _app.Dictation.HandleHotkeyAsync(false, _app.OneBrain.AudioConfig);
+            UpdatePhase(NotchActivityPhase.Idle);
+            if (!string.IsNullOrWhiteSpace(inserted))
+                AddActivityRow("\uE765", $"Dictated: {inserted}", Color.FromArgb(255, 255, 221, 201), Color.FromArgb(255, 138, 59, 15));
+        }
+        catch
+        {
+            _isDictatingToggle = false;
+            DictateIconBtn.Content = "Dictate";
+            UpdatePhase(NotchActivityPhase.Idle);
+        }
+    }
+
+    private void OnCycleSafetyMode(object sender, RoutedEventArgs e)
+    {
+        _safetyIndex = (_safetyIndex + 1) % SafetyModes.Length;
+        var entry = SafetyModes[_safetyIndex];
+        _app.OneBrain.SafetyMode = entry.Mode;
+        SafetyChipButton.Content = entry.Label;
+        SafetyChipButton.Background = new SolidColorBrush(entry.Bg);
+        SafetyChipButton.Foreground = new SolidColorBrush(entry.Fg);
+    }
+
+    private async void OnPromptKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            try { await SubmitAskAsync(); } catch { }
+        }
+    }
+
+    private async Task SubmitAskAsync()
+    {
+        var prompt = PromptBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(prompt)) return;
+
+        PromptBox.Text = string.Empty;
+        _turnInProgress = true;
+        _userCollapsedDuringTurn = false;
+        if (!_isExpanded) SetExpanded(true);
+        AddSpeechBubble(prompt, isUser: true);
+        _streamingBubbleText = null;
+        AskButton.IsEnabled = false;
+        try
+        {
+            var reply = await _app.OneBrain.AskAsync(_app.ActiveProfile, prompt, includeScreenContext: true, speakReply: _app.OneBrain.VoiceOutputEnabled);
+            if (_streamingBubbleText is null && !string.IsNullOrWhiteSpace(reply))
+                AddSpeechBubble(reply, isUser: false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AddSpeechBubble($"Something went wrong: {ex.Message}", isUser: false);
+        }
+        finally
+        {
+            _turnInProgress = false;
+            _streamingBubbleText = null;
+            AskButton.IsEnabled = true;
+            ScheduleAutoCollapse();
+        }
+    }
+
+    private async void OnSpawnJobClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var goal = PromptBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(goal))
+            {
+                OnOpenWorkShelf(sender, e);
+                return;
+            }
+
+            PromptBox.Text = string.Empty;
+            AddActivityRow("\uE99A", $"Started job: {goal}", Color.FromArgb(255, 211, 240, 220), Color.FromArgb(255, 29, 90, 51));
+            UpdatePhase(NotchActivityPhase.AgentWorking);
+            _ = _app.OneBrain.SpeakNaturallyAsync($"Starting background job: {goal}", _app.ActiveProfile);
+            var finished = await _app.Jobs.StartJobAsync(_app.ActiveProfile, goal.Length > 42 ? goal[..42] + "…" : goal, goal, _app.OneBrain.SafetyMode);
+            UpdatePhase(NotchActivityPhase.Idle);
+            if (finished.Status == AgentJobStatus.WaitingForApproval)
+                _ = _app.OneBrain.SpeakNaturallyAsync("I paused your background job because I need your approval.", _app.ActiveProfile);
+            else if (finished.Status == AgentJobStatus.Completed)
+                _ = _app.OneBrain.SpeakNaturallyAsync($"Done! {finished.Summary}", _app.ActiveProfile);
+        }
+        catch (Exception ex)
+        {
+            UpdatePhase(NotchActivityPhase.Idle);
+            AddSpeechBubble($"Background job error: {ex.Message}", isUser: false);
+        }
+    }
+
+    private void OnPenDemoClicked(object sender, RoutedEventArgs e)
+    {
+        if (_app.Overlay.CurrentMarks.Count > 0)
+        {
+            _app.Overlay.Clear();
+            return;
+        }
+
+        var demo = new List<DrawElement>
+        {
+            new() { Kind = DrawElementKind.Circle, X = 500, Y = 500, Radius = 58, Color = "#2D5BE3", Label = "Focus target" },
+            new() { Kind = DrawElementKind.Arrow, FromX = 350, FromY = 380, ToX = 465, ToY = 475, Color = "#FF3B30", Label = "Click here" }
+        };
+        _app.Overlay.ShowElements(demo, "Animated pen-stroke guidance active — press Esc to clear");
+        AddActivityRow("\uE76D", "Drew Focus Target on screen", Color.FromArgb(255, 251, 214, 227), Color.FromArgb(255, 122, 31, 53));
+        _ = _app.OneBrain.SpeakNaturallyAsync("Pointing right here on your screen. Press Escape anytime to clear.", _app.ActiveProfile);
+    }
+
+    private void OpenStudio3D()
+    {
+        if (_studioWindow is null)
+        {
+            _studioWindow = new Studio3DWindow(_app);
+            _studioWindow.Closed += (_, _) => _studioWindow = null;
+        }
+        _studioWindow.RefreshScene();
+        _studioWindow.Activate();
+    }
+
+    private void OnOpenStudio3D(object sender, RoutedEventArgs e) => OpenStudio3D();
+
+    private void OnOpenWorkShelf(object sender, RoutedEventArgs e)
+    {
+        if (_workShelfWindow is null)
+        {
+            _workShelfWindow = new WorkShelfWindow(_app);
+            _workShelfWindow.Closed += (_, _) => _workShelfWindow = null;
+        }
+        _workShelfWindow.RefreshShelf();
+        _workShelfWindow.Activate();
+    }
+
+    private void OnPopNotepadClicked(object sender, RoutedEventArgs e)
+    {
+        _app.OpenAndWriteInkNotepad(
+            "Auther Ink Note",
+            "Welcome to Auther's Floating Ink Notepad.\n\n• Click Scan Screen below to OCR-read your desktop straight into this note.\n• Click ▶ Read to hear your notes in Kokoro-82M Studio Neural voice.\n• Switch between 7 pastel paper stocks at the top right or export to Markdown.",
+            append: false);
+        AddActivityRow("\uE70B", "Popped out Floating Ink Notepad", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
+        _ = _app.OneBrain.SpeakNaturallyAsync("Opened your floating Ink Notepad.", _app.ActiveProfile);
+    }
+
+    private void OnOpenVoiceStudio(object sender, RoutedEventArgs e) => OpenSettingsWindow("voice");
+    private void OnOpenIntegrations(object sender, RoutedEventArgs e) => OpenSettingsWindow("mcp");
+    private void OnOpenSettings(object sender, RoutedEventArgs e) => OpenSettingsWindow();
+}

@@ -1,0 +1,85 @@
+<Window
+    x:Class="Auther.App.Windows.CompanionCursorWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Auther Companion Cursor">
+
+    <Grid Background="Transparent" IsHitTestVisible="False">
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="2,2,0,0">
+            <!-- Soft Radial Ambient Glow (zero hard circular edge!) + Glossy Sculpted Pointer -->
+            <Grid Width="42" Height="42">
+                <!-- True feather-out radial light halo (fades to 0% alpha smoothly) -->
+                <Ellipse x:Name="CursorGlow" Width="42" Height="42">
+                    <Ellipse.Fill>
+                        <RadialGradientBrush Center="0.46,0.46" GradientOrigin="0.46,0.46" RadiusX="0.5" RadiusY="0.5">
+                            <GradientStop x:Name="GlowInner" Color="#58FF3B30" Offset="0.0" />
+                            <GradientStop x:Name="GlowMid" Color="#1EFF3B30" Offset="0.48" />
+                            <GradientStop x:Name="GlowOuter" Color="#00FF3B30" Offset="1.0" />
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
+
+                <!-- Expanding crisp action ring (only shown when clicking/speaking/drawing) -->
+                <Ellipse
+                    x:Name="ActionRipple"
+                    Width="28"
+                    Height="28"
+                    Stroke="#AAFF3B30"
+                    StrokeThickness="1.5"
+                    Visibility="Collapsed"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center" />
+
+                <!-- Sleek Sculpted Pointer Arrow (glossy vertical gradient + ultra-fine specular edge) -->
+                <Path
+                    x:Name="CursorArrow"
+                    Width="19"
+                    Height="19"
+                    Stretch="Uniform"
+                    Stroke="#55FFFFFF"
+                    StrokeThickness="0.85"
+                    StrokeLineJoin="Round"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Data="M 3.8,2.2 C 3.8,1.3 4.8,0.8 5.5,1.4 L 18.6,12.6 C 19.3,13.2 18.9,14.4 17.9,14.5 L 11.4,15.0 L 7.0,19.7 C 6.3,20.4 5.1,20.0 5.0,19.0 Z">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0.4,1">
+                            <GradientStop x:Name="ArrowTopStop" Color="#FF6D65" Offset="0.0" />
+                            <GradientStop x:Name="ArrowMidStop" Color="#FF3B30" Offset="0.55" />
+                            <GradientStop x:Name="ArrowBotStop" Color="#D4231A" Offset="1.0" />
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+            </Grid>
+
+            <!-- Minimal Floating Specular Glass Action Pill -->
+            <Border
+                x:Name="ActionBadge"
+                Visibility="Collapsed"
+                CornerRadius="12"
+                Padding="10,4"
+                VerticalAlignment="Center"
+                BorderThickness="1">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#EE1D1D23" Offset="0" />
+                        <GradientStop Color="#EE121216" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#3AFFFFFF" Offset="0" />
+                        <GradientStop Color="#12FFFFFF" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <TextBlock
+                    x:Name="ActionLabel"
+                    Text="Acting…"
+                    Foreground="#F5F5F7"
+                    FontFamily="Segoe UI Variable Small"
+                    FontSize="11"
+                    FontWeight="SemiBold" />
+            </Border>
+        </StackPanel>
+    </Grid>
+</Window>
