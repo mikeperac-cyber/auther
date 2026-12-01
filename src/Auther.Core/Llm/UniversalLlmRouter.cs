@@ -23,7 +23,7 @@ public sealed record ModelCapabilities(
 
 /// <summary>
 /// Universal BYOK + local LLM router with:
-/// - Native Ollama /api/chat NDJSON streaming (think=false, keep_alive=15m, num_ctx=4096)
+/// - Native Ollama /api/chat NDJSON streaming (think=false, keep_alive=6m, num_ctx=4096)
 /// - Live Ollama /api/show capability detection (vision / tools / thinking)
 /// - OpenAI-compatible SSE streaming with automatic HTTP 400 retry without tools/vision
 /// - Streaming &lt;think&gt;...&lt;/think&gt; filter so reasoning tokens are never spoken aloud
@@ -203,7 +203,7 @@ public sealed class UniversalLlmRouter : IDisposable
     /// <summary>
     /// Native Ollama /api/chat NDJSON streaming:
     /// - Sets think=false on reasoning models (qwen3.5, gemma4, deepseek-r1, lfm2.5) for 5x faster responses
-    /// - Sets keep_alive="15m" and num_ctx=4096 so models stay hot in VRAM without memory spikes
+    /// - Sets keep_alive="6m" and num_ctx=4096 so Ollama auto-ejects the model from VRAM after ~6 min idle
     /// - Respects exact /api/show vision &amp; tools capabilities and auto-retries on HTTP 400 mismatch
     /// </summary>
     private async IAsyncEnumerable<LlmStreamChunk> StreamOllamaNativeAsync(
@@ -512,7 +512,7 @@ public sealed class UniversalLlmRouter : IDisposable
         {
             ["model"] = profile.ModelId,
             ["stream"] = true,
-            ["keep_alive"] = "15m",
+            ["keep_alive"] = "6m",
             ["messages"] = serializedMsgs,
             ["options"] = new Dictionary<string, object>
             {

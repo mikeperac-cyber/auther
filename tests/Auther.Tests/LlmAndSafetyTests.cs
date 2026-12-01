@@ -105,7 +105,7 @@ public sealed class LlmAndSafetyTests
         var profile = new ProviderProfile { Id = "ollama", Name = "Ollama", Kind = ProviderKind.Ollama, BaseUrl = "http://localhost:11434/v1", ModelId = "qwen3.5:4b" };
         var payload = UniversalLlmRouter.BuildOllamaNativePayload(profile, [new ChatMessage("user", "Hi", "BASE64IMG")], null, includeVision: true, disableThinking: true);
         Assert.Contains("\"think\":false", payload);
-        Assert.Contains("\"keep_alive\":\"15m\"", payload);
+        Assert.Contains("\"keep_alive\":\"6m\"", payload);
         Assert.Contains("\"images\":[\"BASE64IMG\"]", payload);
 
         var ndjson = """{"message":{"role":"assistant","content":"Done!","tool_calls":[{"function":{"name":"draw_on_screen","arguments":{"elements":[]}}}]},"done":false}""";
