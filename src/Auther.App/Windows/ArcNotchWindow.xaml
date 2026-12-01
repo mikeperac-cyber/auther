@@ -222,16 +222,6 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- Quick Capabilities Action Strip -->
-                        <StackPanel Orientation="Horizontal" Spacing="5">
-                            <Button Content="Read Screen" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Foreground="#FDE68A" BorderBrush="#40F59E0B" Background="#1CF59E0B" Click="OnReadScreenClicked" />
-                            <Button Content="Explain" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnExplainScreenClicked" />
-                            <Button Content="Draw" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnPenDemoClicked" />
-                            <Button Content="3D Studio" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnOpenStudio3D" />
-                            <Button Content="128 Apps" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnOpenIntegrations" />
-                            <Button x:Name="DictateIconBtn" Content="Dictate" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnQuickDictateClicked" />
-                        </StackPanel>
-
                         <!-- Inline Approval Card (Appears automatically when ConfirmEvery pauses an action) -->
                         <Border
                             x:Name="InlineApprovalCard"

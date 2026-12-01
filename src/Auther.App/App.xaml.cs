@@ -308,6 +308,25 @@ public sealed partial class App : Application
         _ = Task.Run(AutoDiscoverLocalServerAsync);
         _ = Task.Run(() => Audio.WarmupLocalNeuralAsync());
         _ = Task.Run(() => LocalStt.WarmupAsync(OneBrain.AudioConfig.Language));
+
+        // Proactive screen awareness: keep OCR context warm so spoken requests already "see" the screen.
+        _ = ScreenWarmLoopAsync();
+    }
+
+    /// <summary>Periodically refreshes the warm screen-reading snapshot while the app is idle.</summary>
+    private async Task ScreenWarmLoopAsync()
+    {
+        try { await Task.Delay(8000); } catch { return; }
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        while (await timer.WaitForNextTickAsync())
+        {
+            try
+            {
+                if (OneBrain.IsTurnActive || _handsFreeActive || _pttCaptureTask is not null) continue;
+                await OneBrain.WarmScreenContextAsync();
+            }
+            catch { }
+        }
     }
 
     private void HandleTrayAction(string action)

@@ -22,6 +22,12 @@ public sealed class OneBrainSession
     private readonly IScreenReaderService? _screenReader;
     private readonly List<ChatMessage> _history = new();
     private readonly SemaphoreSlim _askLock = new(1, 1);
+    private readonly SemaphoreSlim _warmLock = new(1, 1);
+    private ScreenReadingSnapshot? _warmSnap;
+    private DateTimeOffset _warmSnapAt = DateTimeOffset.MinValue;
+
+    /// <summary>True while an AskAsync turn is in flight — background warmers should skip.</summary>
+    public bool IsTurnActive { get; private set; }
 
     public SafetyMode SafetyMode { get; set; } = SafetyMode.VoiceAuto;
     public AudioConfig AudioConfig { get; set; } = new();
@@ -41,6 +47,42 @@ public sealed class OneBrainSession
 
     /// <summary>Externally drive the notch phase (e.g. push-to-talk listening without opening the window).</summary>
     public void NotifyPhase(NotchActivityPhase phase) => PhaseChanged?.Invoke(this, phase);
+
+    /// <summary>
+    /// Background screen awareness: keeps a fresh OCR + foreground snapshot warm so voice turns
+    /// get proactive screen context without paying capture latency. Skips while a turn is active.
+    /// </summary>
+    public async Task WarmScreenContextAsync(CancellationToken ct = default)
+    {
+        if (_screenReader is null || IsTurnActive) return;
+        if (!await _warmLock.WaitAsync(0, ct)) return;
+        try
+        {
+            if (IsTurnActive) return;
+            if (BeforeScreenCapture is not null)
+            {
+                try { await BeforeScreenCapture(); } catch { }
+            }
+            try
+            {
+                var snap = await _screenReader.ReadScreenAsync(ct);
+                _warmSnap = snap;
+                _warmSnapAt = DateTimeOffset.UtcNow;
+            }
+            catch { }
+            finally
+            {
+                if (AfterScreenCapture is not null)
+                {
+                    try { await AfterScreenCapture(); } catch { }
+                }
+            }
+        }
+        finally
+        {
+            _warmLock.Release();
+        }
+    }
 
     public OneBrainSession(
         UniversalLlmRouter llm,
@@ -185,12 +227,14 @@ public sealed class OneBrainSession
     {
         // Serialize turns so rapid Enter/voice submissions can't interleave history, OCR, or speech.
         await _askLock.WaitAsync(ct);
+        IsTurnActive = true;
         try
         {
             return await AskAsyncCore(profile, userPrompt, includeScreenContext, speakReply, ct);
         }
         finally
         {
+            IsTurnActive = false;
             _askLock.Release();
         }
     }
@@ -258,19 +302,28 @@ public sealed class OneBrainSession
                     $"{c.Name}({c.ControlType}@{(int)c.Bounds.Center.X},{(int)c.Bounds.Center.Y})"));
 
                 var ocrBlock = string.Empty;
-                // Full-screen OCR is expensive (~0.5-2s): only run it when the prompt plausibly needs screen text.
-                var wantsScreenText = _screenReader is not null && PromptNeedsVisualImage(lower);
-                if (wantsScreenText)
+                // Screen awareness: prefer the warm background snapshot (kept fresh ~every 20s);
+                // fall back to a live OCR read only when the cache is cold and the prompt needs screen text.
+                var cacheFresh = _warmSnap is not null &&
+                    DateTimeOffset.UtcNow - _warmSnapAt < TimeSpan.FromSeconds(90);
+                if (cacheFresh)
                 {
-                    ocrSnap = await _screenReader!.ReadScreenAsync(ct);
+                    ocrSnap = _warmSnap;
+                }
+                else if (_screenReader is not null && PromptNeedsVisualImage(lower))
+                {
+                    ocrSnap = await _screenReader.ReadScreenAsync(ct);
+                    _warmSnap = ocrSnap;
+                    _warmSnapAt = DateTimeOffset.UtcNow;
                     ScreenReadCompleted?.Invoke(this, ocrSnap);
-                    if (ocrSnap.Lines.Count > 0)
-                    {
-                        var maxOcrLines = isLocalOllama ? 18 : 32;
-                        ocrBlock = "\n[Live Screen OCR Text (x,y in 0-1000)]:\n" +
-                            string.Join("\n", ocrSnap.Lines.Take(maxOcrLines).Select(l =>
-                                $"({(int)l.Bounds.Center.X},{(int)l.Bounds.Center.Y}) {l.Text}"));
-                    }
+                }
+
+                if (ocrSnap is { Lines.Count: > 0 })
+                {
+                    var maxOcrLines = isLocalOllama ? 18 : 32;
+                    ocrBlock = "\n[Live Screen OCR Text (x,y in 0-1000)]:\n" +
+                        string.Join("\n", ocrSnap.Lines.Take(maxOcrLines).Select(l =>
+                            $"({(int)l.Bounds.Center.X},{(int)l.Bounds.Center.Y}) {l.Text}"));
                 }
 
                 enrichedPrompt = $"[Foreground: {fg.ProcessName} - \"{fg.WindowTitle}\"]\n[UIA Controls: {ctrlSummary}]{ocrBlock}\n\nUser request: {userPrompt}";

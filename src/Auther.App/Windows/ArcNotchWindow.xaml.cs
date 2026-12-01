@@ -538,34 +538,6 @@ public sealed partial class ArcNotchWindow : Window
         }
     }
 
-    private async void OnQuickDictateClicked(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (!_isDictatingToggle)
-            {
-                _isDictatingToggle = true;
-                UpdatePhase(NotchActivityPhase.Dictating);
-                DictateIconBtn.Content = "Stop Dictate";
-                await _app.Dictation.HandleHotkeyAsync(true, _app.OneBrain.AudioConfig);
-                return;
-            }
-
-            _isDictatingToggle = false;
-            DictateIconBtn.Content = "Dictate";
-            var inserted = await _app.Dictation.HandleHotkeyAsync(false, _app.OneBrain.AudioConfig);
-            UpdatePhase(NotchActivityPhase.Idle);
-            if (!string.IsNullOrWhiteSpace(inserted))
-                AddActivityRow("\uE765", $"Dictated: {inserted}", Color.FromArgb(255, 255, 221, 201), Color.FromArgb(255, 138, 59, 15));
-        }
-        catch
-        {
-            _isDictatingToggle = false;
-            DictateIconBtn.Content = "Dictate";
-            UpdatePhase(NotchActivityPhase.Idle);
-        }
-    }
-
     private void OnCycleSafetyMode(object sender, RoutedEventArgs e)
     {
         _safetyIndex = (_safetyIndex + 1) % SafetyModes.Length;
