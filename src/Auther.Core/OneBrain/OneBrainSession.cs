@@ -325,16 +325,18 @@ public sealed class OneBrainSession
 
                 var ocrBlock = string.Empty;
                 var ocrSource = "none";
-                // Screen awareness: prefer the warm background snapshot (kept fresh ~every 20s);
-                // fall back to a live OCR read only when the cache is cold and the prompt needs screen text.
+                // Screen text is context, not content: only inject OCR when the prompt plausibly
+                // references the screen — otherwise small models parrot the OCR dump back verbatim.
+                // The warm snapshot stays fresh in the background either way, so relevant asks are instant.
+                var wantsScreenText = PromptNeedsVisualImage(lower);
                 var cacheFresh = _warmSnap is not null &&
                     DateTimeOffset.UtcNow - _warmSnapAt < TimeSpan.FromSeconds(90);
-                if (cacheFresh)
+                if (wantsScreenText && cacheFresh)
                 {
                     ocrSnap = _warmSnap;
                     ocrSource = "warm";
                 }
-                else if (_screenReader is not null && PromptNeedsVisualImage(lower))
+                else if (wantsScreenText && _screenReader is not null)
                 {
                     ocrSnap = await _screenReader.ReadScreenAsync(ct);
                     _warmSnap = ocrSnap;
@@ -552,8 +554,10 @@ public sealed class OneBrainSession
         string[] visualCues =
         [
             "screen", "look", "see", "show", "click", "draw", "circle", "box", "arrow",
-            "highlight", "explain", "here", "this", "window", "page", "image", "photo",
-            "picture", "icon", "button", "color", "chart", "graph", "diagram", "error", "ui", "looking at"
+            "highlight", "explain", "here", "this", "that", "window", "page", "image", "photo",
+            "picture", "icon", "button", "color", "chart", "graph", "diagram", "error", "ui", "looking at",
+            "open", "type", "write", "paste", "send", "press", "scroll", "find", "summarize",
+            "translate", "what does", "read", "fill", "select", "check", "current", "active"
         ];
         return visualCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
     }
@@ -609,6 +613,9 @@ public sealed class OneBrainSession
             - Accuracy: prefer target_text anchoring (draw_on_screen elements and click_ui_element target_name) over
               guessed coordinates — it snaps to real on-screen text/controls. When unsure what's on screen, call
               read_screen_text first instead of guessing. Verify before destructive actions.
+            - Screen text in your context is PRIVATE reference material: NEVER read it back verbatim or summarize
+              the whole screen unless the user asked you to. Use it silently to answer their actual question,
+              take the requested action, or point at the right thing.
             {memBlock}
             """));
     }
