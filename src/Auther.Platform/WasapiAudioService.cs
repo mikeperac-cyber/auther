@@ -593,29 +593,62 @@ public sealed class WasapiAudioService : IAudioService
 
     public void PlayChime(string chimeKind)
     {
-        var (freq1, freq2, ms) = chimeKind switch
+        // (freq1, freq2, ms) for dual-tone earcons, or an arpeggio spec for multi-note stingers.
+        byte[]? wav = chimeKind switch
         {
-            "wake" => (587.33, 880.0, 90),
-            "dictation_start" => (523.25, 659.25, 65),
-            "dictation_done" => (659.25, 783.99, 75),
-            "shutter" => (1046.5, 783.99, 45),
-            _ => (660.0, 660.0, 55)
+            "job_done" => SynthesizeArpeggioWav([523.25, 659.25, 783.99, 1046.5], 90),
+            "job_failed" => SynthesizeArpeggioWav([392.0, 329.63, 261.63], 110),
+            "approval" => SynthesizeArpeggioWav([880.0, 880.0], 80),
+            "suggestion" => SynthesizeDualToneWav(987.77, 1318.51, 110),
+            "pin" => SynthesizeDualToneWav(1567.98, 2093.0, 45),
+            "wake" => SynthesizeDualToneWav(587.33, 880.0, 90),
+            "dictation_start" => SynthesizeDualToneWav(523.25, 659.25, 65),
+            "dictation_done" => SynthesizeDualToneWav(659.25, 783.99, 75),
+            "shutter" => SynthesizeDualToneWav(1046.5, 783.99, 45),
+            _ => SynthesizeDualToneWav(660.0, 660.0, 55)
         };
+        if (wav is null) return;
 
         _ = Task.Run(() =>
         {
             try
             {
-                var wav = SynthesizeDualToneWav(freq1, freq2, ms);
                 using var msStream = new MemoryStream(wav);
                 using var reader = new WaveFileReader(msStream);
                 using var output = new WaveOutEvent();
                 output.Init(reader);
                 output.Play();
-                Thread.Sleep(ms + 35);
+                Thread.Sleep(EstimateDurationMs(wav) + 35);
             }
             catch { }
         });
+    }
+
+    private static int EstimateDurationMs(byte[] wav)
+    {
+        // 22050 Hz mono 16-bit = 44100 bytes/sec; header is 44 bytes.
+        var dataBytes = Math.Max(0, wav.Length - 44);
+        return (int)(dataBytes / 44100.0 * 1000.0);
+    }
+
+    private static byte[] SynthesizeArpeggioWav(double[] freqs, int noteMs)
+    {
+        const int sampleRate = 22050;
+        var totalCount = freqs.Length * (int)(sampleRate * (noteMs / 1000.0));
+        using var ms = new MemoryStream();
+        using (var writer = new WaveFileWriter(ms, new WaveFormat(sampleRate, 16, 1)))
+        {
+            var noteCount = (int)(sampleRate * (noteMs / 1000.0));
+            for (var i = 0; i < totalCount; i++)
+            {
+                var note = Math.Min(freqs.Length - 1, i / noteCount);
+                var within = i % noteCount;
+                var env = Math.Sin(Math.PI * within / noteCount);
+                var sample = (short)(Math.Sin(2.0 * Math.PI * freqs[note] * i / sampleRate) * env * 0.16 * short.MaxValue);
+                writer.WriteSample(sample / (float)short.MaxValue);
+            }
+        }
+        return ms.ToArray();
     }
 
     private static void SelectBestWinRtVoice(WinRtSpeech.SpeechSynthesizer synth, string? requestedName)

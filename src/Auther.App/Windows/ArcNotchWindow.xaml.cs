@@ -585,12 +585,91 @@ public sealed partial class ArcNotchWindow : Window
         }
     }
 
+    private string? _lastReplyText;
+
+    /// <summary>Shows tappable follow-up suggestion chips (HeyClicky next-step pills).</summary>
+    public void ShowFollowupChips(IReadOnlyList<string> steps)
+    {
+        FollowupChipsPanel.Items.Clear();
+        foreach (var step in steps.Take(4))
+        {
+            var btn = new Button
+            {
+                Content = $"✦ {step}",
+                Tag = step,
+                Style = (Style)Application.Current.Resources["GelPillButtonStyle"],
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 6, 4),
+                FontSize = 10.5
+            };
+            btn.Click += OnFollowupChipClicked;
+            FollowupChipsPanel.Items.Add(btn);
+        }
+        FollowupChipsPanel.Visibility = FollowupChipsPanel.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnFollowupChipClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is Button { Tag: string prompt } && !string.IsNullOrWhiteSpace(prompt))
+            {
+                FollowupChipsPanel.Visibility = Visibility.Collapsed;
+                PromptBox.Text = prompt;
+                await SubmitAskAsync();
+            }
+        }
+        catch { }
+    }
+
+    private void ShowReplyActions(string? replyText)
+    {
+        _lastReplyText = replyText;
+        ReplyActionsPanel.Visibility = string.IsNullOrWhiteSpace(replyText) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void OnCopyReplyClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_lastReplyText)) return;
+            var dp = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+            dp.SetText(_lastReplyText);
+            global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            AddActivityRow("⧉", "Copied reply to clipboard", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
+        }
+        catch { }
+    }
+
+    private async void OnReadReplyAloudClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_lastReplyText)) return;
+            await _app.OneBrain.SpeakNaturallyAsync(_lastReplyText, _app.ActiveProfile);
+        }
+        catch { }
+    }
+
+    private void OnSaveReplyToNoteClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_lastReplyText)) return;
+            _app.OpenAndWriteInkNotepad("Auther Note", $"**Auther**\n\n{_lastReplyText}", append: false);
+            AddActivityRow("✎", "Saved reply to Ink Note", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
+        }
+        catch { }
+    }
+
     private async Task SubmitAskAsync()
     {
         var prompt = PromptBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(prompt)) return;
 
         PromptBox.Text = string.Empty;
+        FollowupChipsPanel.Visibility = Visibility.Collapsed;
+        ReplyActionsPanel.Visibility = Visibility.Collapsed;
         _turnInProgress = true;
         _userCollapsedDuringTurn = false;
         if (!_isExpanded) SetExpanded(true);
@@ -602,6 +681,7 @@ public sealed partial class ArcNotchWindow : Window
             var reply = await _app.OneBrain.AskAsync(_app.ActiveProfile, prompt, includeScreenContext: true, speakReply: _app.OneBrain.VoiceOutputEnabled);
             if (_streamingBubbleText is null && !string.IsNullOrWhiteSpace(reply))
                 AddSpeechBubble(reply, isUser: false);
+            ShowReplyActions(!string.IsNullOrWhiteSpace(reply) ? reply : _streamingBubbleText?.Text);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

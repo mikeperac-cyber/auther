@@ -32,6 +32,8 @@ public sealed class DesktopToolExecutor
     public event EventHandler<(NormalizedPoint Target, string Label)>? CursorActionRequested;
     public event EventHandler<(string Goal, GuideStep Step)>? GuideTaskRequested;
     public event EventHandler<GuideStepReport>? GuideStepReported;
+    public event EventHandler<IReadOnlyList<string>>? FollowupsRequested;
+    public event EventHandler<(NormalizedPoint Target, string Label, int HoldMs)>? PinCursorRequested;
 
     public DesktopToolExecutor(
         IScreenCaptureService capture,
@@ -115,6 +117,8 @@ public sealed class DesktopToolExecutor
             CanonicalTools.ReportGuideStep => ExecuteReportGuideStep(request),
             CanonicalTools.UpdatePlan => new ToolExecutionResult(request.CallId, request.ToolName, true,
                 "Plan updates are handled by the running job's plan tracker."),
+            CanonicalTools.SuggestFollowups => ExecuteSuggestFollowups(request),
+            CanonicalTools.PinCursor => ExecutePinCursor(request),
             _ => new ToolExecutionResult(request.CallId, request.ToolName, false, $"Unknown tool '{request.ToolName}'.")
         };
     }
@@ -560,6 +564,50 @@ public sealed class DesktopToolExecutor
         var payload = doc.RootElement.TryGetProperty("payload", out var p) ? p.GetRawText() : req.ArgumentsJson;
         var output = await _browser.ExecuteAsync(op, payload, ct);
         return new ToolExecutionResult(req.CallId, req.ToolName, true, output);
+    }
+
+    private ToolExecutionResult ExecuteSuggestFollowups(ToolCallRequest req)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            if (doc.RootElement.TryGetProperty("steps", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                var steps = arr.EnumerateArray()
+                    .Select(s => s.GetString()?.Trim())
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Take(4)
+                    .Cast<string>()
+                    .ToList();
+                if (steps.Count > 0)
+                {
+                    FollowupsRequested?.Invoke(this, steps);
+                    return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Showing {steps.Count} follow-up suggestion(s).");
+                }
+            }
+        }
+        catch { }
+        return new ToolExecutionResult(req.CallId, req.ToolName, false, "suggest_followups requires { steps: [string] }.");
+    }
+
+    private ToolExecutionResult ExecutePinCursor(ToolCallRequest req)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            var x = ReadDouble(doc.RootElement, "x");
+            var y = ReadDouble(doc.RootElement, "y");
+            if (x == 0 && y == 0 && !doc.RootElement.TryGetProperty("x", out _))
+                return new ToolExecutionResult(req.CallId, req.ToolName, false, "pin_cursor requires x and y (0-1000).");
+            var label = doc.RootElement.TryGetProperty("label", out var l) ? l.GetString() ?? "Pinned" : "Pinned";
+            var holdMs = (int)Math.Clamp(ReadDouble(doc.RootElement, "hold_ms", 30000), 1000, 300000);
+            PinCursorRequested?.Invoke(this, (new NormalizedPoint(CoordinateMath.ClampNorm(x), CoordinateMath.ClampNorm(y)), label, holdMs));
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Cursor pinned at ({x:F0},{y:F0}) for {holdMs / 1000}s.");
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, $"pin_cursor failed: {ex.Message}");
+        }
     }
 
     private static double ReadDouble(JsonElement el, string prop, double fallback = 0) =>

@@ -166,4 +166,6 @@ public sealed record AppPreferences
     public bool FullscreenGuard { get; init; } = true;
     public string CursorColorHex { get; init; } = "#FF3B30";
     public bool HideCursor { get; init; } = false;
+    /// <summary>Comma-separated custom vocabulary biasing dictation STT (names, jargon, product terms).</summary>
+    public string DictationCustomWords { get; init; } = string.Empty;
 }

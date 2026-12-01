@@ -101,6 +101,107 @@ public sealed partial class DrawingOverlayWindow : Window
             var col = ParseHex(el.Color, (byte)Math.Clamp(mark.Opacity * 255.0, 0, 255));
             var strokeBrush = new SolidColorBrush(col);
 
+            // Spotlights dim everything beneath them: four slabs around a clear hole (rendered first).
+            if (el.Kind == DrawElementKind.Spotlight)
+            {
+                var sx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
+                var sy = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
+                var sw = Math.Max(30.0, (el.W / 1000.0) * (display.WidthPx / scale));
+                var sh = Math.Max(30.0, (el.H / 1000.0) * (display.HeightPx / scale));
+                var dim = new SolidColorBrush(Color.FromArgb((byte)(mark.Opacity * 140), 8, 8, 12));
+                var dw = display.WidthPx / scale; var dh = display.HeightPx / scale;
+                void DimSlab(double x, double y, double w, double h)
+                {
+                    if (w <= 0 || h <= 0) return;
+                    var slab = new Border { Width = w, Height = h, Background = dim, IsHitTestVisible = false };
+                    Canvas.SetLeft(slab, x); Canvas.SetTop(slab, y);
+                    InkCanvas.Children.Add(slab);
+                }
+                DimSlab(0, 0, dw, Math.Max(0, sy - 5));
+                DimSlab(0, sy + sh + 5, dw, Math.Max(0, dh - (sy + sh + 5)));
+                DimSlab(0, Math.Max(0, sy - 5), Math.Max(0, sx - 5), sh + 10);
+                DimSlab(sx + sw + 5, Math.Max(0, sy - 5), Math.Max(0, dw - (sx + sw + 5)), sh + 10);
+                continue;
+            }
+
+            // Translucent highlighter wash.
+            if (el.Kind == DrawElementKind.Wash)
+            {
+                var wx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
+                var wy = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
+                var ww = Math.Max(24.0, (el.W / 1000.0) * (display.WidthPx / scale));
+                var wh = Math.Max(16.0, (el.H / 1000.0) * (display.HeightPx / scale));
+                var wash = new Border
+                {
+                    Width = ww, Height = wh,
+                    Background = new SolidColorBrush(Color.FromArgb((byte)(mark.Opacity * 42), col.R, col.G, col.B)),
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(wash, wx); Canvas.SetTop(wash, wy);
+                InkCanvas.Children.Add(wash);
+                continue;
+            }
+
+            // Handwritten-style text label.
+            if (el.Kind == DrawElementKind.Text)
+            {
+                if (string.IsNullOrWhiteSpace(el.Label)) continue;
+                var tx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
+                var ty = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
+                var fs = Math.Clamp(el.FontSize * (display.HeightPx / scale) / 1080.0, 11, 64);
+                var tb = new TextBlock
+                {
+                    Text = el.Label,
+                    Foreground = strokeBrush,
+                    FontFamily = new FontFamily("Segoe Print"),
+                    FontSize = fs,
+                    Opacity = mark.Opacity,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(tb, tx); Canvas.SetTop(tb, ty);
+                InkCanvas.Children.Add(tb);
+                var underlay = new TextBlock
+                {
+                    Text = el.Label, Foreground = new SolidColorBrush(Color.FromArgb(180, 10, 10, 14)),
+                    FontFamily = new FontFamily("Segoe Print"), FontSize = fs, Opacity = mark.Opacity * 0.8,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(underlay, tx - 1.5); Canvas.SetTop(underlay, ty - 1.5);
+                InkCanvas.Children.Insert(InkCanvas.Children.Count - 1, underlay);
+                continue;
+            }
+
+            // Numbered step badge: wobbly circle + centered digit.
+            if (el.Kind == DrawElementKind.NumberBubble)
+            {
+                var nx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
+                var ny = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
+                var nr = Math.Max(14.0, Math.Clamp(el.FontSize * (display.HeightPx / scale) / 1080.0, 14, 60) * 0.95);
+                var circle = ScreenPenMath.BuildWobblyCircle((float)nx, (float)ny, (float)nr, 36, el.Id.GetHashCode());
+                var nbPoly = new Polyline
+                {
+                    Stroke = strokeBrush, StrokeThickness = 2.6,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                    Points = new PointCollection(), Opacity = mark.Opacity
+                };
+                foreach (var p in circle) nbPoly.Points.Add(new Point(p.X, p.Y));
+                InkCanvas.Children.Add(nbPoly);
+                var digit = string.IsNullOrWhiteSpace(el.Label) ? "1" : el.Label;
+                var fs2 = Math.Clamp(el.FontSize * (display.HeightPx / scale) / 1080.0, 12, 56);
+                var numTb = new TextBlock
+                {
+                    Text = digit, Foreground = strokeBrush,
+                    FontFamily = new FontFamily("Segoe Print"), FontSize = fs2,
+                    Opacity = mark.Opacity, IsHitTestVisible = false
+                };
+                numTb.Measure(new global::Windows.Foundation.Size(512, 256));
+                Canvas.SetLeft(numTb, nx - numTb.DesiredSize.Width / 2);
+                Canvas.SetTop(numTb, ny - numTb.DesiredSize.Height / 2 - fs2 * 0.08);
+                InkCanvas.Children.Add(numTb);
+                continue;
+            }
+
             // Dedicated translucent Reading Spotlight bar for OCR reading & text highlights
             if (el.Kind == DrawElementKind.Highlight)
             {
@@ -241,6 +342,11 @@ public sealed partial class DrawingOverlayWindow : Window
                 var to = new Vector2(ToDipX(el.ToX), ToDipY(el.ToY));
                 var (shaft, head) = ScreenPenMath.BuildCurvedArrow(from, to);
                 return shaft.Concat(head).ToList();
+
+            case DrawElementKind.Underline:
+                var u1x = ToDipX(el.X); var u1y = ToDipY(el.Y + el.H * 0.5);
+                var u2x = ToDipX(el.X + el.W); var u2y = ToDipY(el.Y + el.H * 0.5);
+                return ScreenPenMath.BuildWavyUnderline(u1x, u1y, u2x, u2y);
 
             default:
                 return ScreenPenMath.BuildWobblyCircle(ToDipX(el.X), ToDipY(el.Y), 24f, 28, el.Id.GetHashCode());

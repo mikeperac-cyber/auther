@@ -278,6 +278,22 @@
                             </StackPanel>
                         </ScrollViewer>
 
+                        <!-- Tappable follow-up suggestions (suggest_followups tool) -->
+                        <ItemsControl x:Name="FollowupChipsPanel" Visibility="Collapsed" Margin="0,2,0,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <ItemsWrapGrid Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+
+                        <!-- Reply actions: copy / read aloud / save to notepad -->
+                        <StackPanel x:Name="ReplyActionsPanel" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" Margin="0,2,0,0">
+                            <Button Content="⧉ Copy" Style="{StaticResource GelPillButtonStyle}" Padding="9,3" FontSize="10.5" Click="OnCopyReplyClicked" />
+                            <Button Content="♪ Read aloud" Style="{StaticResource GelPillButtonStyle}" Padding="9,3" FontSize="10.5" Click="OnReadReplyAloudClicked" />
+                            <Button Content="✎ Save to note" Style="{StaticResource GelPillButtonStyle}" Padding="9,3" FontSize="10.5" Click="OnSaveReplyToNoteClicked" />
+                        </StackPanel>
+
                         <!-- Bottom Hero Row: Glossy Ice-Blue Gel Talk Pill + Dark Ask Pill + Agent Orb -->
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>

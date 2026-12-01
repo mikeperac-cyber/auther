@@ -99,6 +99,7 @@ public sealed partial class App : Application
         ToolExecutor = new DesktopToolExecutor(Capture, Uia, Input, Overlay, Studio3D, Safety, Mcp, BrowserBridge, Database, ScreenReader);
         OneBrain = new OneBrainSession(LlmRouter, ToolExecutor, Capture, Uia, Audio, Secrets, Database, ScreenReader);
         Dictation = new DictationController(Audio, Input, Uia, Secrets, Database, LocalStt);
+        Dictation.CustomVocabularyProvider = () => Preferences?.DictationCustomWords ?? string.Empty;
         Workspaces = new JobWorkspaceManager();
         Jobs = new AutonomousJobRunner(Database, Workspaces, LlmRouter, ToolExecutor, OneBrain);
         Routines = new RoutineScheduler(Database, OnRoutineDueAsync, autoStart: true);
@@ -274,6 +275,29 @@ public sealed partial class App : Application
 
         // Speech-paced drawing programs: say-lines go through the same natural TTS path.
         ToolExecutor.SpeakLineAsync = text => OneBrain.SpeakNaturallyAsync(text, ActiveProfile);
+
+        // Clipboard-aware context + follow-up chips + pinned cursor.
+        OneBrain.ClipboardTextProvider = async () =>
+        {
+            try
+            {
+                var view = global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+                return view.Contains(global::Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)
+                    ? await view.GetTextAsync()
+                    : null;
+            }
+            catch { return null; }
+        };
+        ToolExecutor.FollowupsRequested += (_, steps) =>
+        {
+            Audio.PlayChime("suggestion");
+            _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.ShowFollowupChips(steps));
+        };
+        ToolExecutor.PinCursorRequested += (_, pin) =>
+        {
+            Audio.PlayChime("pin");
+            CompanionCursor?.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(pin.Target, pin.Label, pin.HoldMs));
+        };
 
         // Spoken agent announcements (HeyClicky agent_announcements_voice_enabled parity).
         Jobs.JobUpdated += OnJobUpdatedForAnnouncement;
@@ -617,6 +641,15 @@ public sealed partial class App : Application
             var isNew = !_announcedJobStatus.TryGetValue(job.JobId, out var prev);
             _announcedJobStatus[job.JobId] = job.Status;
             if (!isNew && prev == job.Status) return;
+
+            var chime = job.Status switch
+            {
+                AgentJobStatus.Completed => "job_done",
+                AgentJobStatus.Failed => "job_failed",
+                AgentJobStatus.WaitingForApproval => "approval",
+                _ => null
+            };
+            if (chime is not null) Audio.PlayChime(chime);
 
             var text = job.Status switch
             {

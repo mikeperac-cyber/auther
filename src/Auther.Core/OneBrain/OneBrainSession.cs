@@ -29,6 +29,8 @@ public sealed class OneBrainSession
     /// <summary>Invoked before/after each screen capture (pixel + OCR) so the host can hide its own windows (CaptureYield).</summary>
     public Func<Task>? BeforeScreenCapture { get; set; }
     public Func<Task>? AfterScreenCapture { get; set; }
+    /// <summary>Returns current clipboard text (if any) to enrich prompts — premium "it just knows" context.</summary>
+    public Func<Task<string?>>? ClipboardTextProvider { get; set; }
     public string? ActiveGuideGoal { get; private set; }
     public GuideStep? ActiveGuideStep { get; private set; }
 
@@ -281,6 +283,25 @@ public sealed class OneBrainSession
                     try { await AfterScreenCapture(); } catch { }
                 }
             }
+        }
+
+        // Clipboard-aware context: include clipboard text when the ask plausibly references it
+        // ("this", "that", "paste", "copied", or similar phrasing).
+        if (includeScreenContext && ClipboardTextProvider is not null &&
+            (lower.Contains("this") || lower.Contains("that") || lower.Contains("paste") ||
+             lower.Contains("copied") || lower.Contains("clipboard") || lower.Contains("here")))
+        {
+            try
+            {
+                var clip = await ClipboardTextProvider();
+                if (!string.IsNullOrWhiteSpace(clip))
+                {
+                    var trimmed = clip.Trim();
+                    if (trimmed.Length > 2000) trimmed = trimmed[..2000] + "…";
+                    enrichedPrompt += $"\n[Clipboard text]: {trimmed}";
+                }
+            }
+            catch { }
         }
 
         _history.Add(new ChatMessage("user", enrichedPrompt, screenshotB64));
@@ -639,6 +660,10 @@ public sealed class OneBrainSession
             """{"type":"object","properties":{"server_id":{"type":"string"},"tool_name":{"type":"string"},"arguments":{"type":"object"}},"required":["server_id","tool_name"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.UpdatePlan, "Update the visible step plan for the current background job (only meaningful while a job is running).",
             """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","done"]}},"required":["title","status"],"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.SuggestFollowups, "Offer the user 2-4 tappable follow-up prompts after your reply (shown as chips in the chat).",
+            """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4}},"required":["steps"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.PinCursor, "Pin the companion cursor at a screen point with a label for a duration (ms) — use to keep attention on something important.",
+            """{"type":"object","properties":{"x":{"type":"number","description":"Normalized 0-1000 X"},"y":{"type":"number","description":"Normalized 0-1000 Y"},"label":{"type":"string"},"hold_ms":{"type":"number","description":"How long the pin stays (5000-300000)"}},"required":["x","y"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.BrowserAction, "Act in the user's signed-in Chrome via the Auther extension bridge. Read ops: tabs, snapshot, extract, screenshot, open. Mutating ops (click, type, submit...) require approval.",
             """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot","click","type","submit","send","delete","dialog","evaluate","navigate"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {query} for snapshot)"}},"required":["operation"],"additionalProperties":false}""")
     });

@@ -83,6 +83,8 @@ public sealed partial class CompanionCursorWindow : Window
         GlowMid.Color = Color.FromArgb(30, col.R, col.G, col.B);
         GlowOuter.Color = Color.FromArgb(0, col.R, col.G, col.B);
         ActionRipple.Stroke = new SolidColorBrush(Color.FromArgb(170, col.R, col.G, col.B));
+        Ghost1Brush.Color = Color.FromArgb(102, col.R, col.G, col.B);
+        Ghost2Brush.Color = Color.FromArgb(68, col.R, col.G, col.B);
     }
 
     public void SetHidden(bool hidden)
@@ -212,11 +214,34 @@ public sealed partial class CompanionCursorWindow : Window
             Win32WindowHelper.MoveWindowFast(_hwnd, px, py);
         }
 
+        // Velocity-reactive motion: comet ghosts trail opposite travel, arrow stretches with speed.
+        var speed = Math.Sqrt(_velX * _velX + _velY * _velY);
+        var speedNorm = Math.Clamp(speed / 3200.0, 0.0, 1.0);
+        var gx = -_velX * 0.014;
+        var gy = -_velY * 0.014;
+        Ghost1Offset.X = (float)(gx * 0.55); Ghost1Offset.Y = (float)(gy * 0.55);
+        Ghost2Offset.X = (float)(gx * 1.1); Ghost2Offset.Y = (float)(gy * 1.1);
+        GhostArrow1.Opacity = speedNorm * 0.55;
+        GhostArrow2.Opacity = speedNorm * 0.30;
+        var stretch = 1.0 + speedNorm * 0.30;
+        ArrowStretch.ScaleX = stretch;
+        ArrowStretch.ScaleY = 2.0 - stretch;
+
+        // Idle personality: gentle breathing bob when parked, plus a soft glow pulse.
+        if (!hasOverride && !_isSpeaking && speedNorm < 0.04)
+            IdleBob.Y = (float)(Math.Sin(nowSec * 1.7) * 1.6);
+        else
+            IdleBob.Y = 0;
+
         // Subtle organic breathing glow while speaking or acting
         if (_isSpeaking || hasOverride)
         {
             var pulse = 0.55 + 0.45 * Math.Sin(nowSec * 8.0);
             ActionRipple.Opacity = pulse;
+        }
+        else
+        {
+            ActionRipple.Opacity = 0;
         }
     }
 

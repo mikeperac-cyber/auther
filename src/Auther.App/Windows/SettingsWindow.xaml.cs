@@ -47,6 +47,7 @@ public sealed partial class SettingsWindow : Window
         ExcludeCaptureToggle.IsOn = _app.Preferences.ExcludeFromCapture;
         FullscreenGuardToggle.IsOn = _app.Preferences.FullscreenGuard;
         HideCursorToggle.IsOn = _app.Preferences.HideCursor;
+        DictationVocabBox.Text = _app.Preferences.DictationCustomWords;
         LoadVoiceOptions();
         LoadMicDevices();
         RefreshVocab();
@@ -748,6 +749,15 @@ public sealed partial class SettingsWindow : Window
             await _app.Audio.SpeakAsync(sample, cfg, _app.GetActiveTtsApiKey(cfg));
         }
         catch { }
+    }
+
+    private void OnSaveDictationVocabClicked(object sender, RoutedEventArgs e)
+    {
+        var words = string.Join(", ", DictationVocabBox.Text
+            .Split(new[] { ',', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+        _app.SavePreferences(_app.Preferences with { DictationCustomWords = words });
+        DictationVocabStatusText.Text = words.Length == 0 ? "Custom vocabulary cleared." : "Saved — will bias the next dictation.";
     }
 
     private void OnHideCursorToggled(object sender, RoutedEventArgs e)

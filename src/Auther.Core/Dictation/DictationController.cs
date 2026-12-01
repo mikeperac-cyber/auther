@@ -128,6 +128,9 @@ public sealed class DictationController : IDisposable
     private readonly ILocalSttService? _localStt;
     private readonly DictationHotkeyStateMachine _stateMachine = new();
 
+    /// <summary>Optional provider of user-defined vocabulary words (comma/line separated) merged into the STT prompt.</summary>
+    public Func<string>? CustomVocabularyProvider { get; set; }
+
     private string? _lastInsertedText;
     private string? _lastPreInsertText;
     private DateTimeOffset _lastInsertedAt;
@@ -198,9 +201,16 @@ public sealed class DictationController : IDisposable
         if (wavBytes.Length < 512) return string.Empty;
 
         var vocab = _db.LoadCorrections();
-        var promptHint = vocab.Count > 0
-            ? "Auther, Notepad, Chrome, VS Code, 3D, " + string.Join(", ", vocab.Take(25).Select(v => v.Corrected))
-            : "Auther, Notepad, Chrome, VS Code, Work Shelf, Voice Studio, 3D engine.";
+        var customWords = (CustomVocabularyProvider?.Invoke() ?? string.Empty)
+            .Split(new[] { ',', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(w => w.Length is > 1 and < 60)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(40)
+            .ToList();
+        var promptParts = new List<string> { "Auther, Notepad, Chrome, VS Code, Work Shelf, Voice Studio, 3D engine." };
+        promptParts.AddRange(vocab.Take(25).Select(v => v.Corrected));
+        promptParts.AddRange(customWords);
+        var promptHint = string.Join(", ", promptParts);
 
         // 1. Try cloud or local Whisper HTTP endpoint when user explicitly prefers cloud STT and has a key/localhost
         var apiKey = _secrets.ReadSecret("audio:stt");

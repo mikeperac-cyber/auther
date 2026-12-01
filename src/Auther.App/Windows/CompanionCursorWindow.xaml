@@ -4,8 +4,11 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Auther Companion Cursor">
 
-    <Grid Background="Transparent" IsHitTestVisible="False">
-        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="2,2,0,0">
+    <Grid Background="Transparent" IsHitTestVisible="False" x:Name="RootGrid">
+        <StackPanel x:Name="RootPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="2,2,0,0">
+            <StackPanel.RenderTransform>
+                <TranslateTransform x:Name="IdleBob" X="0" Y="0" />
+            </StackPanel.RenderTransform>
             <!-- Soft Radial Ambient Glow (zero hard circular edge!) + Glossy Sculpted Pointer -->
             <Grid Width="42" Height="42">
                 <!-- True feather-out radial light halo (fades to 0% alpha smoothly) -->
@@ -30,18 +33,38 @@
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center" />
 
+                <!-- Motion-echo ghosts: velocity-stretched afterimages for a premium comet feel -->
+                <Path x:Name="GhostArrow1" Width="19" Height="19" Stretch="Uniform" Opacity="0"
+                      Stroke="#00FFFFFF" StrokeThickness="0.85" StrokeLineJoin="Round"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M 3.8,2.2 C 3.8,1.3 4.8,0.8 5.5,1.4 L 18.6,12.6 C 19.3,13.2 18.9,14.4 17.9,14.5 L 11.4,15.0 L 7.0,19.7 C 6.3,20.4 5.1,20.0 5.0,19.0 Z">
+                    <Path.Fill><SolidColorBrush x:Name="Ghost1Brush" Color="#66FF3B30" /></Path.Fill>
+                    <Path.RenderTransform><TranslateTransform x:Name="Ghost1Offset" X="0" Y="0" /></Path.RenderTransform>
+                </Path>
+                <Path x:Name="GhostArrow2" Width="19" Height="19" Stretch="Uniform" Opacity="0"
+                      Stroke="#00FFFFFF" StrokeThickness="0.85" StrokeLineJoin="Round"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M 3.8,2.2 C 3.8,1.3 4.8,0.8 5.5,1.4 L 18.6,12.6 C 19.3,13.2 18.9,14.4 17.9,14.5 L 11.4,15.0 L 7.0,19.7 C 6.3,20.4 5.1,20.0 5.0,19.0 Z">
+                    <Path.Fill><SolidColorBrush x:Name="Ghost2Brush" Color="#44FF3B30" /></Path.Fill>
+                    <Path.RenderTransform><TranslateTransform x:Name="Ghost2Offset" X="0" Y="0" /></Path.RenderTransform>
+                </Path>
+
                 <!-- Sleek Sculpted Pointer Arrow (glossy vertical gradient + ultra-fine specular edge) -->
                 <Path
                     x:Name="CursorArrow"
                     Width="19"
                     Height="19"
                     Stretch="Uniform"
+                    RenderTransformOrigin="0.5,0.5"
                     Stroke="#55FFFFFF"
                     StrokeThickness="0.85"
                     StrokeLineJoin="Round"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
                     Data="M 3.8,2.2 C 3.8,1.3 4.8,0.8 5.5,1.4 L 18.6,12.6 C 19.3,13.2 18.9,14.4 17.9,14.5 L 11.4,15.0 L 7.0,19.7 C 6.3,20.4 5.1,20.0 5.0,19.0 Z">
+                    <Path.RenderTransform>
+                        <ScaleTransform x:Name="ArrowStretch" ScaleX="1" ScaleY="1" />
+                    </Path.RenderTransform>
                     <Path.Fill>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0.4,1">
                             <GradientStop x:Name="ArrowTopStop" Color="#FF6D65" Offset="0.0" />

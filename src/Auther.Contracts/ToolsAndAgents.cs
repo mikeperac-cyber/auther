@@ -160,6 +160,8 @@ public static class CanonicalTools
     public const string McpCall = "mcp_call";
     public const string ReadScreenText = "read_screen_text";
     public const string UpdatePlan = "update_plan";
+    public const string SuggestFollowups = "suggest_followups";
+    public const string PinCursor = "pin_cursor";
 
     public static readonly IReadOnlySet<string> ReadOnlyOrOverlayTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -168,6 +170,8 @@ public static class CanonicalTools
         GuideTask,
         ReportGuideStep,
         UpdatePlan,
+        SuggestFollowups,
+        PinCursor,
         Show3DExplainer,
         ReadScreenText
     };
