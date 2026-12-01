@@ -291,6 +291,31 @@ public sealed class OneBrainSession
             return msg;
         }
 
+        // Teach/explain automation: the Ink Notepad opens deterministically so the agent can
+        // write structured notes while it narrates and annotates the screen — no reliance on
+        // the model remembering to call manage_notepad first.
+        var teachMode = PromptIsTeachRequest(lower);
+        if (teachMode)
+        {
+            try
+            {
+                var topic = userPrompt.Trim().TrimEnd('.', '?', '!');
+                var shortTopic = topic.Length > 48 ? topic[..48] + "…" : topic;
+                var openArgs = JsonSerializer.Serialize(new
+                {
+                    action = "open",
+                    title = $"Lesson: {shortTopic}",
+                    markdown_content = $"# {shortTopic}\n\n",
+                    append = false
+                });
+                var openRes = await _tools.ExecuteAsync(
+                    new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, openArgs),
+                    SafetyMode, ct: ct);
+                Trace($"teach-mode: notepad opened={openRes.Success}");
+            }
+            catch { }
+        }
+
         string? screenshotB64 = null;
         ScreenReadingSnapshot? ocrSnap = null;
         var enrichedPrompt = userPrompt;
@@ -562,6 +587,18 @@ public sealed class OneBrainSession
         return visualCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
     }
 
+    private static bool PromptIsTeachRequest(string lower)
+    {
+        string[] teachCues =
+        [
+            "explain", "teach", "walk me through", "how does", "how do", "how to",
+            "what is", "what are", "what's the difference", "define", "lesson",
+            "tutorial", "show me how", "break down", "tell me about", "why does",
+            "why do", "help me understand", "describe how"
+        ];
+        return teachCues.Any(c => lower.Contains(c, StringComparison.Ordinal));
+    }
+
     // OCR text enters the prompt only when the user explicitly asks to read/see screen text —
     // never for ordinary questions, so the model can't parrot a screen dump back.
     private static bool PromptExplicitlyRequestsScreenText(string lowerPrompt)
@@ -637,6 +674,12 @@ public sealed class OneBrainSession
               over dumping everything into chat.
             - Use draw_on_screen to teach or point: prefer the speech-paced "steps" program for explanations
               (narrate each step while marks draw) and "spotlight"/"highlight"/"text" marks to guide the eye.
+              For teach/explain requests, circle/point at the actual on-screen elements being discussed
+              (use target_text or UIA-snapped coordinates) so the user can follow along visually.
+            - TEACH MODE: for explain/teach/how-to requests the Ink Notepad ALREADY auto-opened titled with the
+              topic — do NOT open it again. Write your structured notes into it via manage_notepad (action
+              "update" or "append" with markdown_content), AND run a draw_on_screen "steps" program that points
+              at relevant screen elements while you narrate. Speak the lesson; the notepad holds the notes.
             - Use pin_cursor when attention must stay on one spot ("look here", "this button", warnings).
             - Use suggest_followups at the end of substantive answers with 2-4 natural next-step prompts.
             - Use read_screen_text / click_ui_element / type_text_or_hotkey / open_or_focus_app proactively when the user
