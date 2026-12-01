@@ -325,10 +325,10 @@ public sealed class OneBrainSession
 
                 var ocrBlock = string.Empty;
                 var ocrSource = "none";
-                // Screen text is context, not content: only inject OCR when the prompt plausibly
-                // references the screen — otherwise small models parrot the OCR dump back verbatim.
-                // The warm snapshot stays fresh in the background either way, so relevant asks are instant.
-                var wantsScreenText = PromptNeedsVisualImage(lower);
+                // OCR text is injected ONLY on explicit read requests — the user never wants
+                // screen text read back to them. Screen awareness otherwise comes from the
+                // screenshot pixels + UIA control names, which can't be parroted verbatim.
+                var wantsScreenText = PromptExplicitlyRequestsScreenText(lower);
                 var cacheFresh = _warmSnap is not null &&
                     DateTimeOffset.UtcNow - _warmSnapAt < TimeSpan.FromSeconds(90);
                 if (wantsScreenText && cacheFresh)
@@ -562,6 +562,21 @@ public sealed class OneBrainSession
         return visualCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
     }
 
+    // OCR text enters the prompt only when the user explicitly asks to read/see screen text —
+    // never for ordinary questions, so the model can't parrot a screen dump back.
+    private static bool PromptExplicitlyRequestsScreenText(string lowerPrompt)
+    {
+        string[] readCues =
+        [
+            "read this", "read that", "read it", "read the screen", "read my screen", "read the text",
+            "what does this say", "what does that say", "what does it say", "what's this say",
+            "what's written", "what is written", "what's on my screen", "what is on my screen",
+            "what's on screen", "what is on screen", "text on my screen", "text on screen",
+            "screen text", "transcribe", "ocr", "spell it", "spell out", "read aloud"
+        ];
+        return readCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
+    }
+
     public static string CleanTextForSpeech(string markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown)) return string.Empty;
@@ -613,9 +628,9 @@ public sealed class OneBrainSession
             - Accuracy: prefer target_text anchoring (draw_on_screen elements and click_ui_element target_name) over
               guessed coordinates — it snaps to real on-screen text/controls. When unsure what's on screen, call
               read_screen_text first instead of guessing. Verify before destructive actions.
-            - Screen text in your context is PRIVATE reference material: NEVER read it back verbatim or summarize
-              the whole screen unless the user asked you to. Use it silently to answer their actual question,
-              take the requested action, or point at the right thing.
+            - Screen OCR text appears in your context ONLY when the user explicitly asked you to read the screen.
+              In that case read it aloud naturally. Otherwise NEVER read screen contents back or summarize the
+              screen unless asked — use the screenshot and UI controls silently to answer or act.
             {memBlock}
             """));
     }
