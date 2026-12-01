@@ -22,12 +22,15 @@ public sealed class OneBrainSession
     private readonly IScreenReaderService? _screenReader;
     private readonly List<ChatMessage> _history = new();
     private readonly SemaphoreSlim _askLock = new(1, 1);
+    private static readonly string CachedToolsSchemaJson = BuildToolsSchemaJson();
     private readonly SemaphoreSlim _warmLock = new(1, 1);
     private ScreenReadingSnapshot? _warmSnap;
     private DateTimeOffset _warmSnapAt = DateTimeOffset.MinValue;
 
     /// <summary>True while an AskAsync turn is in flight — background warmers should skip.</summary>
     public bool IsTurnActive { get; private set; }
+    private ChatMessage? _pendingUserMsg;
+    private string? _pendingRawPrompt;
 
     public SafetyMode SafetyMode { get; set; } = SafetyMode.VoiceAuto;
     public AudioConfig AudioConfig { get; set; } = new();
@@ -37,6 +40,8 @@ public sealed class OneBrainSession
     public Func<Task>? AfterScreenCapture { get; set; }
     /// <summary>Returns current clipboard text (if any) to enrich prompts — premium "it just knows" context.</summary>
     public Func<Task<string?>>? ClipboardTextProvider { get; set; }
+    /// <summary>Optional diagnostic sink — receives per-turn timing lines for the trace log.</summary>
+    public Action<string>? TraceSink { get; set; }
     public string? ActiveGuideGoal { get; private set; }
     public GuideStep? ActiveGuideStep { get; private set; }
 
@@ -235,6 +240,14 @@ public sealed class OneBrainSession
         finally
         {
             IsTurnActive = false;
+            // Compact this turn's enriched user message back to the raw prompt for future turns.
+            if (_pendingUserMsg is not null && _pendingRawPrompt is not null)
+            {
+                var idx = _history.IndexOf(_pendingUserMsg);
+                if (idx >= 0) _history[idx] = new ChatMessage("user", _pendingRawPrompt);
+            }
+            _pendingUserMsg = null;
+            _pendingRawPrompt = null;
             _askLock.Release();
         }
     }
@@ -248,6 +261,9 @@ public sealed class OneBrainSession
     {
         PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
         EnsureSystemPrompt();
+
+        var turnSw = System.Diagnostics.Stopwatch.StartNew();
+        void Trace(string msg) => TraceSink?.Invoke($"[turn +{turnSw.ElapsedMilliseconds}ms] {msg}");
 
         var lower = userPrompt.Trim().ToLowerInvariant();
         if (lower is "read screen" or "read my screen" or "read aloud" or "read this" or "read my screen aloud" or "read what's on screen")
@@ -282,12 +298,17 @@ public sealed class OneBrainSession
         {
             try
             {
+                var ctxSw = System.Diagnostics.Stopwatch.StartNew();
                 if (BeforeScreenCapture is not null) await BeforeScreenCapture();
                 var isLocalOllama = UniversalLlmRouter.IsOllamaProfile(profile);
                 var caps = await _llm.GetCapabilitiesAsync(profile, ct);
                 var needsPixelVision = caps.SupportsVision && (!isLocalOllama || PromptNeedsVisualImage(lower));
 
                 var display = _capture.GetPrimaryDisplay();
+                // UIA control enumeration is the slowest context step — run it concurrently with pixel capture.
+                var uiaDisplay = display;
+                var controlsTask = Task.Run(() => _uia.GetInteractiveControls(uiaDisplay, isLocalOllama ? 12 : 28), ct);
+                var captureSw = System.Diagnostics.Stopwatch.StartNew();
                 if (needsPixelVision)
                 {
                     var maxEdge = isLocalOllama ? Math.Min(profile.MaxImageEdgePx, 640) : profile.MaxImageEdgePx;
@@ -295,13 +316,15 @@ public sealed class OneBrainSession
                     screenshotB64 = b64;
                     display = capDisplay;
                 }
+                var captureMs = captureSw.ElapsedMilliseconds;
 
                 var fg = _uia.GetForegroundSignature();
-                var controls = _uia.GetInteractiveControls(display, isLocalOllama ? 12 : 28);
+                var controls = await controlsTask;
                 var ctrlSummary = string.Join("; ", controls.Take(isLocalOllama ? 8 : 14).Select(c =>
                     $"{c.Name}({c.ControlType}@{(int)c.Bounds.Center.X},{(int)c.Bounds.Center.Y})"));
 
                 var ocrBlock = string.Empty;
+                var ocrSource = "none";
                 // Screen awareness: prefer the warm background snapshot (kept fresh ~every 20s);
                 // fall back to a live OCR read only when the cache is cold and the prompt needs screen text.
                 var cacheFresh = _warmSnap is not null &&
@@ -309,12 +332,14 @@ public sealed class OneBrainSession
                 if (cacheFresh)
                 {
                     ocrSnap = _warmSnap;
+                    ocrSource = "warm";
                 }
                 else if (_screenReader is not null && PromptNeedsVisualImage(lower))
                 {
                     ocrSnap = await _screenReader.ReadScreenAsync(ct);
                     _warmSnap = ocrSnap;
                     _warmSnapAt = DateTimeOffset.UtcNow;
+                    ocrSource = "live";
                     ScreenReadCompleted?.Invoke(this, ocrSnap);
                 }
 
@@ -327,6 +352,7 @@ public sealed class OneBrainSession
                 }
 
                 enrichedPrompt = $"[Foreground: {fg.ProcessName} - \"{fg.WindowTitle}\"]\n[UIA Controls: {ctrlSummary}]{ocrBlock}\n\nUser request: {userPrompt}";
+                Trace($"context: capture={captureMs}ms vision={needsPixelVision} ocr={ocrSource} lines={ocrSnap?.Lines.Count ?? 0} controls={controls.Count} total={ctxSw.ElapsedMilliseconds}ms");
             }
             catch { }
             finally
@@ -357,7 +383,12 @@ public sealed class OneBrainSession
             catch { }
         }
 
-        _history.Add(new ChatMessage("user", enrichedPrompt, screenshotB64));
+        // The enriched prompt (screen context) is sent to the model for THIS turn, then compacted
+        // back to the raw user prompt in history — stale OCR/UIA dumps would bloat every later
+        // prompt (slower TTFT, more truncation at num_ctx=4096).
+        _pendingRawPrompt = userPrompt;
+        _pendingUserMsg = new ChatMessage("user", enrichedPrompt, screenshotB64);
+        _history.Add(_pendingUserMsg);
         TrimHistory();
 
         var ttsKey = ResolveTtsApiKey(profile);
@@ -374,8 +405,10 @@ public sealed class OneBrainSession
             var roundReply = new StringBuilder();
             var speechBuffer = new StringBuilder();
             var pendingCalls = new List<ToolCallRequest>();
+            var roundSw = System.Diagnostics.Stopwatch.StartNew();
+            var firstDeltaMs = -1L;
 
-            await foreach (var chunk in _llm.StreamChatAsync(profile, _history, BuildToolsSchemaJson(), ct))
+            await foreach (var chunk in _llm.StreamChatAsync(profile, _history, CachedToolsSchemaJson, ct))
             {
                 if (!string.IsNullOrEmpty(chunk.Error))
                 {
@@ -401,6 +434,7 @@ public sealed class OneBrainSession
 
                 if (!string.IsNullOrEmpty(chunk.DeltaText))
                 {
+                    if (firstDeltaMs < 0) firstDeltaMs = roundSw.ElapsedMilliseconds;
                     roundReply.Append(chunk.DeltaText);
                     combinedReply.Append(chunk.DeltaText);
                     AssistantTextDelta?.Invoke(this, chunk.DeltaText);
@@ -436,6 +470,7 @@ public sealed class OneBrainSession
             }
 
             var roundText = roundReply.ToString().Trim();
+            Trace($"round {round}: stream={roundSw.ElapsedMilliseconds}ms first_delta={firstDeltaMs}ms chars={roundText.Length} calls={pendingCalls.Count}");
             if (!string.IsNullOrWhiteSpace(roundText))
                 _history.Add(new ChatMessage("assistant", roundText));
 
@@ -451,7 +486,9 @@ public sealed class OneBrainSession
                 else
                     PhaseChanged?.Invoke(this, NotchActivityPhase.AgentWorking);
 
+                var toolSw = System.Diagnostics.Stopwatch.StartNew();
                 var result = await _tools.ExecuteAsync(call, SafetyMode, ct: ct);
+                Trace($"tool {call.ToolName}: {(result.Success ? "ok" : "fail")} {toolSw.ElapsedMilliseconds}ms pending={result.PendingApproval}");
                 ToolExecuted?.Invoke(this, result);
                 toolObservations.AppendLine($"[Tool {call.ToolName} ({(result.Success ? "OK" : "ERR")})]: {result.Output}");
                 if (result.PendingApproval) pausedForApproval = true;
@@ -467,6 +504,7 @@ public sealed class OneBrainSession
             await SpeakNaturallyAsync(fullReply, profile, ct);
 
         PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+        Trace($"turn complete: {fullReply.Length} chars, {turnSw.ElapsedMilliseconds}ms total");
         return fullReply;
     }
 
@@ -568,6 +606,9 @@ public sealed class OneBrainSession
             - Use suggest_followups at the end of substantive answers with 2-4 natural next-step prompts.
             - Use read_screen_text / click_ui_element / type_text_or_hotkey / open_or_focus_app proactively when the user
               asks you to act on what's on screen — look before you click.
+            - Accuracy: prefer target_text anchoring (draw_on_screen elements and click_ui_element target_name) over
+              guessed coordinates — it snaps to real on-screen text/controls. When unsure what's on screen, call
+              read_screen_text first instead of guessing. Verify before destructive actions.
             {memBlock}
             """));
     }

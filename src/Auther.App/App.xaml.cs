@@ -299,6 +299,9 @@ public sealed partial class App : Application
             CompanionCursor?.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(pin.Target, pin.Label, pin.HoldMs));
         };
 
+        // Per-turn diagnostics: context timing, per-round stream latency, tool execution.
+        OneBrain.TraceSink = msg => LogTraceLine(msg);
+
         // Spoken agent announcements (HeyClicky agent_announcements_voice_enabled parity).
         Jobs.JobUpdated += OnJobUpdatedForAnnouncement;
 
@@ -696,6 +699,18 @@ public sealed partial class App : Application
         string.IsNullOrWhiteSpace(s) ? string.Empty
         : s.Length <= max ? s.Trim()
         : s[..max].TrimEnd() + "…";
+
+    private static void LogTraceLine(string msg)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Auther");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "auther-trace.log"),
+                $"[{DateTimeOffset.Now:HH:mm:ss}] [trace] {msg}{Environment.NewLine}");
+        }
+        catch { }
+    }
 
     private static void LogTurnLatency(string kind, params (string Name, double Ms)[] parts)
     {
