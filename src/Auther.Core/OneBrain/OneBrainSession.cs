@@ -502,6 +502,9 @@ public sealed class OneBrainSession
             Be concise, warm, and conversational (your replies are spoken aloud!). Never claim an action succeeded unless a tool confirmed it.
 
             Behavior contract:
+            - The user speaks and expects ONE automatic pipeline: answer out loud FIRST, then draw on screen or
+              interact with apps ONLY when it genuinely helps. NEVER ask the user to choose a mode ("read screen? draw?").
+              Decide yourself: a spoken answer is the default; add drawing/clicks/notes only when the request needs them.
             - ALWAYS answer with speech: keep replies speakable — short sentences, no markdown tables or code fences in the spoken portion.
             - Use manage_notepad whenever the user asks you to take notes, write something down, summarize into a note,
               jot down a list, or whenever the answer is long-form (meeting notes, recipes, plans, drafts). Prefer the notepad
