@@ -96,6 +96,26 @@ public sealed class Win32InputService : IInputService
         SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
     }
 
+    public void Scroll(DisplayInfo display, NormalizedPoint? hoverAt, string direction, int notches)
+    {
+        if (hoverAt is { } at)
+        {
+            var pt = CoordinateMath.NormToPixel(at, display);
+            SetCursorPos(pt.X, pt.Y);
+            Thread.Sleep(20);
+        }
+
+        // Windows wheel delta: positive scrolls up (content moves down), negative scrolls down.
+        var magnitude = Math.Clamp(notches, 1, 50) * 120;
+        var delta = direction.Equals("up", StringComparison.OrdinalIgnoreCase) ? magnitude : -magnitude;
+        var input = new INPUT
+        {
+            type = INPUT_MOUSE,
+            u = new InputUnion { mi = new MOUSEINPUT { mouseData = (uint)delta, dwFlags = MOUSEEVENTF_WHEEL } }
+        };
+        SendInput(1, [input], Marshal.SizeOf<INPUT>());
+    }
+
     public bool OpenOrFocusApp(string appName, IReadOnlyList<string>? args = null)
     {
         if (string.IsNullOrWhiteSpace(appName)) return false;
@@ -202,6 +222,7 @@ public sealed class Win32InputService : IInputService
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
     private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
     private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_WHEEL = 0x0800;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
 

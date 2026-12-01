@@ -36,6 +36,7 @@ public interface IInputService
     void DragAndDrop(NormalizedPoint from, NormalizedPoint to, DisplayInfo display);
     void TypeText(string text);
     void SendHotkeys(IReadOnlyList<string> keys);
+    void Scroll(DisplayInfo display, NormalizedPoint? hoverAt, string direction, int notches);
     bool OpenOrFocusApp(string appName, IReadOnlyList<string>? args = null);
     bool SwitchWindow(string mode, string? target = null);
 }

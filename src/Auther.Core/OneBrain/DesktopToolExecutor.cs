@@ -119,6 +119,8 @@ public sealed class DesktopToolExecutor
                 "Plan updates are handled by the running job's plan tracker."),
             CanonicalTools.SuggestFollowups => ExecuteSuggestFollowups(request),
             CanonicalTools.PinCursor => ExecutePinCursor(request),
+            CanonicalTools.ScrollScreen => ExecuteScroll(request),
+            CanonicalTools.SystemWait => await ExecuteWaitAsync(request, ct),
             _ => new ToolExecutionResult(request.CallId, request.ToolName, false, $"Unknown tool '{request.ToolName}'.")
         };
     }
@@ -608,6 +610,46 @@ public sealed class DesktopToolExecutor
         {
             return new ToolExecutionResult(req.CallId, req.ToolName, false, $"pin_cursor failed: {ex.Message}");
         }
+    }
+
+    private ToolExecutionResult ExecuteScroll(ToolCallRequest req)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            var root = doc.RootElement;
+            var direction = root.TryGetProperty("direction", out var d) ? d.GetString() ?? "down" : "down";
+            if (direction is not ("up" or "down"))
+                return new ToolExecutionResult(req.CallId, req.ToolName, false, "scroll_screen direction must be 'up' or 'down'.");
+            var notches = (int)Math.Clamp(ReadDouble(root, "amount", 3), 1, 50);
+            var display = _capture.GetPrimaryDisplay();
+            NormalizedPoint? hoverAt = null;
+            if (root.TryGetProperty("x", out _) || root.TryGetProperty("y", out _))
+            {
+                var raw = NormalizedPoint.Clamped(ReadDouble(root, "x", 500), ReadDouble(root, "y", 500));
+                hoverAt = UiaSnapper.SnapPoint(raw, _uia.GetInteractiveControls(display)).Point;
+            }
+            _input.Scroll(display, hoverAt, direction, notches);
+            CursorActionRequested?.Invoke(this, (hoverAt ?? new NormalizedPoint(500, 500), $"Scrolled {direction}"));
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Scrolled {direction} {notches} notch(es).");
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, $"scroll_screen failed: {ex.Message}");
+        }
+    }
+
+    private async Task<ToolExecutionResult> ExecuteWaitAsync(ToolCallRequest req, CancellationToken ct)
+    {
+        var ms = 500;
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            ms = (int)Math.Clamp(ReadDouble(doc.RootElement, "ms", 500), 50, 10000);
+        }
+        catch { }
+        await Task.Delay(ms, ct);
+        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Waited {ms}ms.");
     }
 
     private static double ReadDouble(JsonElement el, string prop, double fallback = 0) =>

@@ -162,6 +162,8 @@ public static class CanonicalTools
     public const string UpdatePlan = "update_plan";
     public const string SuggestFollowups = "suggest_followups";
     public const string PinCursor = "pin_cursor";
+    public const string ScrollScreen = "scroll_screen";
+    public const string SystemWait = "system_wait";
 
     public static readonly IReadOnlySet<string> ReadOnlyOrOverlayTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -173,7 +175,8 @@ public static class CanonicalTools
         SuggestFollowups,
         PinCursor,
         Show3DExplainer,
-        ReadScreenText
+        ReadScreenText,
+        SystemWait
     };
 
     public static readonly IReadOnlySet<string> DestructiveOrExternalTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

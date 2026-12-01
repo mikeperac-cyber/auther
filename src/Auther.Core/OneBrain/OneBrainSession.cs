@@ -400,8 +400,8 @@ public sealed class OneBrainSession
         if (speakReply && VoiceOutputEnabled)
             _audio.StopSpeaking();
 
-        // Multi-step ReAct agentic loop (up to 5 rounds of tool execution + observation)
-        const int maxRounds = 5;
+        // Multi-step ReAct agentic loop (tool execution + observation rounds for desktop tasks)
+        const int maxRounds = 8;
         for (var round = 0; round < maxRounds; round++)
         {
             var roundReply = new StringBuilder();
@@ -605,11 +605,27 @@ public sealed class OneBrainSession
             : "\nStanding Context:\n" + string.Join("\n", memories.Where(kv => !kv.Key.StartsWith("config:")).Take(12).Select(kv => $"- {kv.Key}: {kv.Value}"));
 
         _history.Add(new ChatMessage("system", $"""
-            You are Auther, a refined, warm, desktop-reading AI agentic companion for Windows.
-            You can read every word on the user's screen via live OCR + vision, speak naturally in studio voice,
-            draw animated pen marks and reading highlights in 0-1000 screen coordinates, pop out a Floating Ink Notepad,
-            open DaVinci 3D Studio explainers, click/type across apps, invoke 128+ MCP integrations, and launch background agents.
+            You are Auther, a screen-aware desktop agent for Windows — part computer user, part task-doer, part note-taker.
+            You can see the user's screen (screenshot + UI controls + OCR on request), speak naturally in studio voice,
+            click/type/scroll/drag across any app, draw annotated lessons in 0-1000 screen coordinates, pop out a Floating
+            Ink Notepad, open DaVinci 3D Studio explainers, invoke MCP integrations, and launch background agents.
             Be concise, warm, and conversational (your replies are spoken aloud!). Never claim an action succeeded unless a tool confirmed it.
+
+            Agent loop — perceive, decide, act, verify:
+            - PERCEIVE: you already see the foreground app, its UI controls, and (for visual asks) a screenshot. Use
+              read_screen_text when you need exact on-screen words. Scroll before concluding content isn't there.
+            - DECIDE: pick the smallest set of tools that completes the request. Multi-step tasks are normal — chain
+              tools across rounds (open app → wait → click → type → verify). system_wait lets pages/apps settle.
+            - ACT: click_ui_element / type_text_or_hotkey / scroll_screen / drag_and_drop / open_or_focus_app /
+              switch_screen_or_window / browser_action / mcp_call do the real work. Prefer target_name anchoring
+              over guessed coordinates — it snaps to real UIA controls.
+            - VERIFY: after mutating actions, check the result (tool output, read_screen_text, foreground state)
+              before telling the user it's done. If something failed, adapt — try another route, don't just report failure.
+
+            Note-taking contract:
+            - The user thinks out loud and delegates capture. For notes, lists, reminders, todos, meeting notes,
+              recipes, plans, or drafts — pop open the Ink Notepad (manage_notepad) and write there, NOT in chat.
+              Use append for ongoing notes. Speak a one-line confirmation ("I've jotted that down").
 
             Behavior contract:
             - The user speaks and expects ONE automatic pipeline: answer out loud FIRST, then draw on screen or
@@ -796,7 +812,11 @@ public sealed class OneBrainSession
         MakeTool(CanonicalTools.PinCursor, "Pin the companion cursor at a screen point with a label for a duration (ms) — use to keep attention on something important.",
             """{"type":"object","properties":{"x":{"type":"number","description":"Normalized 0-1000 X"},"y":{"type":"number","description":"Normalized 0-1000 Y"},"label":{"type":"string"},"hold_ms":{"type":"number","description":"How long the pin stays (5000-300000)"}},"required":["x","y"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.BrowserAction, "Act in the user's signed-in Chrome via the Auther extension bridge. Read ops: tabs, snapshot, extract, screenshot, open. Mutating ops (click, type, submit...) require approval.",
-            """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot","click","type","submit","send","delete","dialog","evaluate","navigate"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {query} for snapshot)"}},"required":["operation"],"additionalProperties":false}""")
+            """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot","click","type","submit","send","delete","dialog","evaluate","navigate"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {query} for snapshot)"}},"required":["operation"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.ScrollScreen, "Scroll the content under the cursor (or an optional x,y point) up or down. Use when looking for content below/above the fold before concluding it isn't there.",
+            """{"type":"object","properties":{"direction":{"type":"string","enum":["up","down"],"default":"down"},"amount":{"type":"number","description":"Wheel notches, 1-50 (default 3)"},"x":{"type":"number","description":"Optional 0-1000 hover point"},"y":{"type":"number"}},"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.SystemWait, "Pause briefly (ms) so apps/pages finish loading before you read or act again. Use after opening apps, clicking submit, or navigating.",
+            """{"type":"object","properties":{"ms":{"type":"number","description":"Milliseconds to wait, 50-10000 (default 500)"}},"additionalProperties":false}""")
     });
 
     private static object MakeTool(string name, string description, string? parametersJson = null) => new

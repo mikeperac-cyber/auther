@@ -281,6 +281,7 @@ public sealed class ReviewFixesTests
         public void DragAndDrop(NormalizedPoint f, NormalizedPoint t, DisplayInfo d) { }
         public void TypeText(string t) { }
         public void SendHotkeys(IReadOnlyList<string> k) { }
+        public void Scroll(DisplayInfo d, NormalizedPoint? h, string dir, int n) { }
         public bool OpenOrFocusApp(string a, IReadOnlyList<string>? args = null) => true;
         public bool SwitchWindow(string m, string? t = null) => true;
     }
