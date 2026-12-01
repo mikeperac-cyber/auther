@@ -428,9 +428,11 @@ public sealed partial class App : Application
             if (isUsingLocal)
             {
                 var currentExists = best.Models.Any(m => m.Equals(ActiveProfile.ModelId, StringComparison.OrdinalIgnoreCase));
-                var chosenModel = currentExists
-                    ? ActiveProfile.ModelId
-                    : UniversalLlmRouter.PickBestOllamaModel(best.Models);
+                // Preferred daily driver: qwen2.5vl:7b — best vision+tools fit for 8GB VRAM.
+                var preferred = best.Models.FirstOrDefault(m =>
+                    m.Equals("qwen2.5vl:7b", StringComparison.OrdinalIgnoreCase));
+                var chosenModel = preferred
+                    ?? (currentExists ? ActiveProfile.ModelId : UniversalLlmRouter.PickBestOllamaModel(best.Models));
 
                 ActiveProfile = ActiveProfile with
                 {
@@ -442,6 +444,15 @@ public sealed partial class App : Application
                 Database.SaveProfile(ActiveProfile);
                 _ = await LlmRouter.GetCapabilitiesAsync(ActiveProfile);
                 _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.RefreshActiveModelDisplay());
+                // Single-model invariant: eject every other resident Ollama model from VRAM.
+                _ = LlmRouter.UnloadOtherOllamaModelsAsync(best.BaseUrl, chosenModel)
+                    .ContinueWith(t => LogTraceLine($"ollama unload others: {t.Result} model(s) ejected"), TaskContinuationOptions.OnlyOnRanToCompletion);
+            }
+            else if (best.Kind == ProviderKind.Ollama)
+            {
+                // On a cloud profile: eject ALL resident Ollama models — free the whole GPU.
+                _ = LlmRouter.UnloadOtherOllamaModelsAsync(best.BaseUrl, string.Empty)
+                    .ContinueWith(t => LogTraceLine($"ollama idle unload: {t.Result} model(s) ejected"), TaskContinuationOptions.OnlyOnRanToCompletion);
             }
         }
         catch { }

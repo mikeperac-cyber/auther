@@ -147,6 +147,55 @@ public sealed class UniversalLlmRouter : IDisposable
         return new ModelCapabilities(profile.SupportsVision, profile.SupportsNativeTools, false);
     }
 
+    /// <summary>
+    /// Enforces a single resident Ollama model: unloads every model reported by /api/ps
+    /// that isn't the active one (keep_alive=0), so only one model occupies VRAM at a time.
+    /// Returns the number of models unloaded.
+    /// </summary>
+    public async Task<int> UnloadOtherOllamaModelsAsync(string ollamaBaseUrl, string keepModelId, CancellationToken ct = default)
+    {
+        var unloaded = 0;
+        try
+        {
+            var origin = GetOllamaOrigin(ollamaBaseUrl);
+            using var resp = await _http.GetAsync($"{origin}/api/ps", ct);
+            if (!resp.IsSuccessStatusCode) return 0;
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("models", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return 0;
+
+            var keep = (keepModelId ?? string.Empty).Trim();
+            foreach (var m in arr.EnumerateArray())
+            {
+                var name = m.TryGetProperty("name", out var n) ? n.GetString()
+                    : m.TryGetProperty("model", out var mm) ? mm.GetString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var isKeep = keep.Length > 0 &&
+                    (name.Equals(keep, StringComparison.OrdinalIgnoreCase) ||
+                     name.StartsWith(keep + ":", StringComparison.OrdinalIgnoreCase) ||
+                     (name.StartsWith(keep, StringComparison.OrdinalIgnoreCase) &&
+                      name.Length > keep.Length && name[keep.Length] is ':' or '-'));
+                if (isKeep) continue;
+
+                try
+                {
+                    var body = JsonSerializer.Serialize(new { model = name, keep_alive = 0 });
+                    using var unloadReq = new HttpRequestMessage(HttpMethod.Post, $"{origin}/api/generate")
+                    {
+                        Content = new StringContent(body, Encoding.UTF8, "application/json")
+                    };
+                    using var unloadResp = await _http.SendAsync(unloadReq, ct);
+                    if (unloadResp.IsSuccessStatusCode) unloaded++;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return unloaded;
+    }
+
     public static ModelCapabilities ParseOllamaShowCapabilities(string json)
     {
         try

@@ -25,7 +25,6 @@ public sealed partial class ArcNotchWindow : Window
     private CancellationTokenSource? _listenCts;
     private bool _isExpanded;
     private bool _isListeningVoice;
-    private bool _isDictatingToggle;
     private bool _waveformActive;
     private bool _isSpeaking;
     private bool _pointerOverCard;
@@ -285,7 +284,7 @@ public sealed partial class ArcNotchWindow : Window
     {
         _autoCollapseTimer.Stop();
         if (!_isExpanded) return;
-        if (_pointerOverCard || _isSpeaking || _turnInProgress || _isListeningVoice || _isDictatingToggle) return;
+        if (_pointerOverCard || _isSpeaking || _turnInProgress || _isListeningVoice) return;
         if (_pendingInlineApproval is not null) return;
         if (StatusText.Text is not ("Auther" or "Speaking")) return;
         SetExpanded(false);

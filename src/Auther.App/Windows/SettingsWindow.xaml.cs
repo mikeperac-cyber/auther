@@ -114,6 +114,8 @@ public sealed partial class SettingsWindow : Window
         _app.Database.SaveProfile(updated);
         _app.ActiveProfile = updated;
         ProviderStatusText.Text = $"Switched active model to {chosen} (capabilities auto-detected on demand).";
+        if (Auther.Core.Llm.UniversalLlmRouter.IsOllamaProfile(updated))
+            _ = _app.LlmRouter.UnloadOtherOllamaModelsAsync(updated.BaseUrl, chosen);
     }
 
     private async void OnTestModelClicked(object sender, RoutedEventArgs e)
@@ -864,6 +866,8 @@ public sealed partial class SettingsWindow : Window
 
         _app.ActiveProfile = profile;
         ProviderStatusText.Text = $"Activated '{profile.Name}' ({profile.ModelId}). API key saved to Windows Credential Manager.";
+        if (Auther.Core.Llm.UniversalLlmRouter.IsOllamaProfile(profile))
+            _ = _app.LlmRouter.UnloadOtherOllamaModelsAsync(profile.BaseUrl, profile.ModelId);
     }
 
     private async void OnProbeLocalClicked(object sender, RoutedEventArgs e)
