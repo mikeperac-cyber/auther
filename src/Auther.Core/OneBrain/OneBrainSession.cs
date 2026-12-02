@@ -594,16 +594,26 @@ public sealed class OneBrainSession
         return visualCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
     }
 
-    private static bool PromptIsTeachRequest(string lower)
+    internal static bool PromptIsTeachRequest(string lower)
     {
-        string[] teachCues =
+        // Strong cues always mean "teach me". Weak cues ("what is/are") only count when an
+        // explanatory companion word is present — otherwise "what is the capital of France"
+        // would pop a lesson notepad for a one-line factual answer.
+        string[] strongCues =
         [
             "explain", "teach", "walk me through", "how does", "how do", "how to",
-            "what is", "what are", "what's the difference", "define", "lesson",
-            "tutorial", "show me how", "break down", "tell me about", "why does",
-            "why do", "help me understand", "describe how"
+            "what's the difference", "define", "lesson", "tutorial", "show me how",
+            "break down", "tell me about", "why does", "why do", "help me understand",
+            "describe how"
         ];
-        return teachCues.Any(c => lower.Contains(c, StringComparison.Ordinal));
+        if (strongCues.Any(c => lower.Contains(c, StringComparison.Ordinal))) return true;
+
+        string[] weakCues = ["what is", "what are"];
+        string[] weakCompanions =
+            ["mean", "example", "how", "why", "work", "difference", " vs ", "versus",
+             "steps", "process", "uses", "use", "do ", "does "];
+        return weakCues.Any(c => lower.Contains(c, StringComparison.Ordinal))
+            && weakCompanions.Any(c => lower.Contains(c, StringComparison.Ordinal));
     }
 
     // OCR text enters the prompt only when the user explicitly asks to read/see screen text —

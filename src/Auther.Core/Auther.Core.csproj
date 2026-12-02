@@ -10,6 +10,9 @@
     <ProjectReference Include="..\Auther.Drawing3D\Auther.Drawing3D.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Auther.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.4" />
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.11" />
   </ItemGroup>
