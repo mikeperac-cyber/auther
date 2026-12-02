@@ -104,7 +104,7 @@
         <!-- OpenAI / Compatible TTS Settings Card -->
         <Border x:Name="OpenAiVoiceConfigCard" Visibility="Collapsed" Style="{StaticResource StudioCardStyle}" Padding="16">
             <StackPanel Spacing="10">
-                <TextBlock Text="OpenAI / Local Neural Endpoint (/v1/audio/speech)" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                <TextBlock Text="OpenAI / Local Neural Endpoint (/v1/audio/speech) — Alibaba DashScope supported" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
                 <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="1.4*" />
@@ -113,6 +113,7 @@
                     <TextBox x:Name="TtsBaseUrlBox" Header="Endpoint Base URL" PlaceholderText="https://api.openai.com/v1 or http://localhost:8880/v1" />
                     <TextBox x:Name="TtsModelBox" Grid.Column="1" Header="Model ID" PlaceholderText="gpt-4o-mini-tts or tts-1-hd" />
                 </Grid>
+                <TextBox x:Name="TtsVoiceIdBox" Header="Voice ID" PlaceholderText="coral, alloy… — or a DashScope voice like longwan" />
                 <TextBox x:Name="VoiceStyleBox" Header="Voice Tone / Style Instructions (for gpt-4o-mini-tts)" PlaceholderText="Speak warmly, naturally, and concisely…" />
                 <PasswordBox x:Name="OpenAiTtsKeyBox" Header="API Key (optional for localhost; falls back to active LLM key)" />
                 <StackPanel Orientation="Horizontal" Spacing="10">

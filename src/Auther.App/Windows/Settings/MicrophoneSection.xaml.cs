@@ -70,6 +70,15 @@ public sealed partial class MicrophoneSection : UserControl
         _app.SaveAudioConfig(_app.OneBrain.AudioConfig with { PreferLocalWhisperStt = PreferLocalWhisperToggle.IsOn });
     }
 
+    private void OnSttPresetClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: "alibaba-stt" })
+        {
+            SttBaseUrlBox.Text = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+            SttModelBox.Text = "qwen3-asr-flash";
+        }
+    }
+
     private void OnSaveSttConfigClicked(object sender, RoutedEventArgs e)
     {
         if (!string.IsNullOrWhiteSpace(SttApiKeyBox.Password))

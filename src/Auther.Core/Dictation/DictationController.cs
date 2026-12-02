@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Auther.Contracts;
@@ -249,6 +250,16 @@ public sealed class DictationController : IDisposable
     {
         try
         {
+            // Alibaba Cloud Model Studio (DashScope) has no /audio/transcriptions — speech models
+            // run through chat completions with an input_audio message instead.
+            var isDashScope = config.SttBaseUrl.Contains("aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
+                              config.SttBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase);
+            if (isDashScope && !config.SttBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) &&
+                !config.SttBaseUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase))
+            {
+                return await TryTranscribeDashScopeAsync(wavBytes, config, apiKey, promptHint, ct);
+            }
+
             var url = config.SttBaseUrl.TrimEnd('/') + "/audio/transcriptions";
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
             if (!string.IsNullOrWhiteSpace(apiKey))
@@ -269,6 +280,69 @@ public sealed class DictationController : IDisposable
             var json = await resp.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement.TryGetProperty("text", out var t) ? (t.GetString() ?? string.Empty).Trim() : string.Empty;
+        }
+        catch when (!ct.IsCancellationRequested)
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>DashScope ASR via chat completions: input_audio message + asr_options.</summary>
+    private async Task<string> TryTranscribeDashScopeAsync(
+        byte[] wavBytes,
+        AudioConfig config,
+        string? apiKey,
+        string promptHint,
+        CancellationToken ct)
+    {
+        try
+        {
+            var url = config.SttBaseUrl.TrimEnd('/') + "/chat/completions";
+            var model = config.SttModel.Trim();
+            if (model.Length == 0 || model is "whisper-1" or "whisper-large-v3" or "whisper-large-v3-turbo")
+                model = "qwen3-asr-flash";
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                model,
+                messages = new object[]
+                {
+                    new { role = "system", content = $"You are a speech transcription engine. Transcribe exactly what is said. Bias toward these terms: {promptHint}" },
+                    new
+                    {
+                        role = "user",
+                        content = new object[]
+                        {
+                            new
+                            {
+                                type = "input_audio",
+                                input_audio = new
+                                {
+                                    data = $"data:audio/wav;base64,{Convert.ToBase64String(wavBytes)}",
+                                    format = "wav"
+                                }
+                            }
+                        }
+                    }
+                },
+                asr_options = new { enable_itn = false }
+            });
+            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return string.Empty;
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0 &&
+                choices[0].TryGetProperty("message", out var msg) &&
+                msg.TryGetProperty("content", out var content))
+            {
+                return (content.GetString() ?? string.Empty).Trim();
+            }
+            return string.Empty;
         }
         catch when (!ct.IsCancellationRequested)
         {

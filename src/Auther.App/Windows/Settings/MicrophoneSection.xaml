@@ -31,15 +31,18 @@
                     <ToggleSwitch x:Name="PreferLocalWhisperToggle" IsOn="True" Toggled="OnPreferLocalWhisperToggled" HorizontalAlignment="Right" OnContent="Local Whisper" OffContent="Cloud API" />
                 </Grid>
                 <Border Height="1" Background="#2B2B30" />
-                <TextBlock Text="Optional Cloud STT Override (Groq whisper-large-v3-turbo or OpenAI whisper-1)" FontSize="12" Foreground="#8E8E93" />
+                <TextBlock Text="Optional Cloud STT Override (Groq whisper-large-v3-turbo, OpenAI whisper-1, or Alibaba DashScope qwen3-asr-flash)" FontSize="12" Foreground="#8E8E93" />
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="1.4*" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="SttBaseUrlBox" Header="STT Base URL" PlaceholderText="https://api.groq.com/openai/v1" />
-                    <TextBox x:Name="SttModelBox" Grid.Column="1" Header="STT Model" PlaceholderText="whisper-large-v3-turbo" />
+                    <TextBox x:Name="SttModelBox" Grid.Column="1" Header="STT Model" PlaceholderText="whisper-large-v3-turbo or qwen3-asr-flash" />
                 </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Alibaba SG (DashScope)" Tag="alibaba-stt" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnSttPresetClicked" />
+                </StackPanel>
                 <PasswordBox x:Name="SttApiKeyBox" Header="STT API Key (Windows Credential Manager)" />
                 <StackPanel Orientation="Horizontal" Spacing="10">
                     <Button Content="Save Cloud STT Settings" Style="{StaticResource GelPillButtonStyle}" Click="OnSaveSttConfigClicked" />

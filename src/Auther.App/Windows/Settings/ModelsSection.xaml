@@ -28,6 +28,7 @@
                     <Button Content="Gemini" Tag="gemini" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnProviderPresetClicked" />
                     <Button Content="OpenRouter" Tag="openrouter" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnProviderPresetClicked" />
                     <Button Content="Groq" Tag="groq" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnProviderPresetClicked" />
+                    <Button Content="Alibaba SG" Tag="alibaba" Style="{StaticResource GelPillButtonStyle}" Padding="10,4" FontSize="11" Click="OnProviderPresetClicked" />
                 </StackPanel>
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>

@@ -46,6 +46,7 @@ public sealed partial class VoiceSection : UserControl
 
         TtsBaseUrlBox.Text = cfg.TtsBaseUrl;
         TtsModelBox.Text = cfg.TtsModel;
+        TtsVoiceIdBox.Text = cfg.TtsVoice;
         VoiceStyleBox.Text = cfg.VoiceStylePrompt;
         ElevenLabsModelCombo.SelectedIndex = cfg.ElevenLabsModel.Contains("multilingual", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
 
@@ -89,7 +90,13 @@ public sealed partial class VoiceSection : UserControl
         ElevenLabsConfigCard.Visibility = backend == TtsBackend.ElevenLabs ? Visibility.Visible : Visibility.Collapsed;
         OpenAiVoiceConfigCard.Visibility = backend == TtsBackend.OpenAiCompatible ? Visibility.Visible : Visibility.Collapsed;
         WindowsVoiceCard.Visibility = backend == TtsBackend.WindowsSpeech ? Visibility.Visible : Visibility.Collapsed;
-        VoiceCardsSection.Visibility = backend == TtsBackend.WindowsSpeech ? Visibility.Collapsed : Visibility.Visible;
+        // DashScope uses its own voice IDs — the OpenAI catalog cards don't apply.
+        var dashScopeTts = backend == TtsBackend.OpenAiCompatible &&
+            (cfg.TtsBaseUrl.Contains("aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
+             cfg.TtsBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase));
+        VoiceCardsSection.Visibility = (backend == TtsBackend.WindowsSpeech || dashScopeTts)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
 
         if (backend == TtsBackend.WindowsSpeech) return;
 
@@ -283,6 +290,7 @@ public sealed partial class VoiceSection : UserControl
             {
                 TtsBaseUrl = string.IsNullOrWhiteSpace(TtsBaseUrlBox.Text) ? "https://api.openai.com/v1" : TtsBaseUrlBox.Text.Trim(),
                 TtsModel = string.IsNullOrWhiteSpace(TtsModelBox.Text) ? "gpt-4o-mini-tts" : TtsModelBox.Text.Trim(),
+                TtsVoice = TtsVoiceIdBox.Text.Trim(),
                 VoiceStylePrompt = VoiceStyleBox.Text.Trim()
             };
             _app.SaveAudioConfig(cfg);

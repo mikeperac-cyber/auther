@@ -402,8 +402,18 @@ public sealed class WasapiAudioService : IAudioService
                           config.TtsBaseUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase);
             if (isLocal || !string.IsNullOrWhiteSpace(apiKey))
             {
-                var r = await TryFetchOpenAiCompatibleAsync(text, config, apiKey, ct);
-                if (r is not null) return r;
+                // Alibaba Cloud Model Studio (DashScope, incl. Singapore/ap-southeast-1) exposes TTS
+                // through its native SpeechSynthesizer API, not /audio/speech.
+                var isDashScope = config.TtsBaseUrl.Contains("aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
+                                  config.TtsBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase);
+                if (isDashScope && !isLocal)
+                {
+                    var r = await TryFetchDashScopeTtsAsync(text, config, apiKey, ct);
+                    if (r is not null) return r;
+                }
+
+                var r2 = await TryFetchOpenAiCompatibleAsync(text, config, apiKey, ct);
+                if (r2 is not null) return r2;
             }
         }
 
@@ -630,6 +640,54 @@ public sealed class WasapiAudioService : IAudioService
             if (!resp.IsSuccessStatusCode) return null;
 
             var mp3Bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+            return mp3Bytes.Length == 0 ? null : new SynthesizedAudio(mp3Bytes, IsMp3: true);
+        }
+        catch when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Alibaba Cloud Model Studio TTS via POST {origin}/api/v1/services/audio/tts/SpeechSynthesizer.</summary>
+    private async Task<SynthesizedAudio?> TryFetchDashScopeTtsAsync(string text, AudioConfig config, string? apiKey, CancellationToken ct)
+    {
+        try
+        {
+            if (!Uri.TryCreate(config.TtsBaseUrl.Trim(), UriKind.Absolute, out var baseUri)) return null;
+            var url = $"{baseUri.Scheme}://{baseUri.Authority}/api/v1/services/audio/tts/SpeechSynthesizer";
+
+            var model = config.TtsModel.Trim();
+            if (model.Length == 0 || model is "gpt-4o-mini-tts" or "tts-1" or "tts-1-hd")
+                model = "cosyvoice-v2";
+
+            var voice = config.TtsVoice.Trim();
+            if (voice.Length == 0 || voice is "coral" or "alloy" or "echo" or "fable" or "onyx" or "nova" or "shimmer")
+                voice = "longwan";
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", (apiKey ?? string.Empty).Trim());
+            req.Headers.Add("X-DashScope-Async", "disable");
+            var payload = JsonSerializer.Serialize(new
+            {
+                model,
+                input = new { text, voice, format = "mp3" }
+            });
+            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("output", out var output) ||
+                !output.TryGetProperty("audio", out var audioEl) ||
+                !audioEl.TryGetProperty("url", out var urlEl))
+                return null;
+            var audioUrl = urlEl.GetString();
+            if (string.IsNullOrWhiteSpace(audioUrl)) return null;
+
+            using var audioResp = await _http.GetAsync(audioUrl, ct);
+            if (!audioResp.IsSuccessStatusCode) return null;
+            var mp3Bytes = await audioResp.Content.ReadAsByteArrayAsync(ct);
             return mp3Bytes.Length == 0 ? null : new SynthesizedAudio(mp3Bytes, IsMp3: true);
         }
         catch when (!ct.IsCancellationRequested)

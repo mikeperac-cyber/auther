@@ -26,6 +26,9 @@ public sealed class OneBrainSession
     private readonly SemaphoreSlim _warmLock = new(1, 1);
     private ScreenReadingSnapshot? _warmSnap;
     private DateTimeOffset _warmSnapAt = DateTimeOffset.MinValue;
+    private nint _controlsCacheHwnd;
+    private IReadOnlyList<UiaElementInfo>? _controlsCache;
+    private DateTimeOffset _controlsCacheAt = DateTimeOffset.MinValue;
 
     /// <summary>True while an AskAsync turn is in flight — background warmers should skip.</summary>
     public bool IsTurnActive { get; private set; }
@@ -334,9 +337,10 @@ public sealed class OneBrainSession
 
                 var display = _capture.GetPrimaryDisplay();
                 var uiaDisplay = display;
-                var controlsTask = wantsScreenCtx
-                    ? Task.Run(() => _uia.GetInteractiveControls(uiaDisplay, isLocalOllama ? 12 : 28), ct)
-                    : Task.FromResult<IReadOnlyList<UiaElementInfo>>([]);
+                // UIA enumeration + foreground inspection are cross-process Win32 calls that can
+                // stall for seconds on busy/hung apps. Run them off the caller's context, bound the
+                // wait, and reuse a short-lived cache so back-to-back turns don't re-enumerate.
+                var fgTask = Task.Run(() => _uia.GetForegroundSignature(), ct);
                 var captureSw = System.Diagnostics.Stopwatch.StartNew();
                 if (needsPixelVision)
                 {
@@ -347,8 +351,38 @@ public sealed class OneBrainSession
                 }
                 var captureMs = captureSw.ElapsedMilliseconds;
 
-                var fg = _uia.GetForegroundSignature();
-                var controls = await controlsTask;
+                ForegroundSignature fg;
+                try
+                {
+                    fg = await fgTask.WaitAsync(TimeSpan.FromSeconds(2), ct);
+                }
+                catch (TimeoutException) { fg = new ForegroundSignature(nint.Zero, string.Empty, string.Empty, string.Empty); }
+
+                IReadOnlyList<UiaElementInfo> controls;
+                var controlsFresh = _controlsCache is not null &&
+                    _controlsCacheHwnd == fg.WindowHandle &&
+                    DateTimeOffset.UtcNow - _controlsCacheAt < TimeSpan.FromSeconds(4);
+                if (!wantsScreenCtx)
+                {
+                    controls = [];
+                }
+                else if (controlsFresh)
+                {
+                    controls = _controlsCache!;
+                }
+                else
+                {
+                    try
+                    {
+                        controls = await Task.Run(
+                            () => _uia.GetInteractiveControls(uiaDisplay, isLocalOllama ? 12 : 28), ct)
+                            .WaitAsync(TimeSpan.FromSeconds(3), ct);
+                        _controlsCacheHwnd = fg.WindowHandle;
+                        _controlsCache = controls;
+                        _controlsCacheAt = DateTimeOffset.UtcNow;
+                    }
+                    catch (TimeoutException) { controls = []; }
+                }
                 var ctrlSummary = string.Join("; ", controls.Take(isLocalOllama ? 8 : 14).Select(c =>
                     $"{c.Name}({c.ControlType}@{(int)c.Bounds.Center.X},{(int)c.Bounds.Center.Y})"));
 
