@@ -4,6 +4,7 @@ Auther is a native **.NET 10 + WinUI 3 + Direct3D11 + ONNX** Windows desktop com
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)
 ![Stack](https://img.shields.io/badge/stack-.NET%2010%20%C2%B7%20WinUI%203%20%C2%B7%20Direct3D11%20%C2%B7%20ONNX-512BD4)
+![License](https://img.shields.io/badge/license-Apache%202.0-blue)
 
 ## Why Auther
 
@@ -85,6 +86,10 @@ dotnet test tests/Auther.Tests/Auther.Tests.csproj -p:Platform=x64 -c Release --
 - API keys are stored in **Windows Credential Manager** — never in config files or the repo.
 - Screen context is captured on demand per turn; OCR text is only injected for explicit read requests.
 - All data lives under `%LOCALAPPDATA%\Auther` (SQLite DB, job workspaces, bridge token).
+
+## License
+
+Auther is open source under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. You're free to use, modify, and distribute it — including commercially — as long as you preserve the license and NOTICE.
 
 ## Contributing
 
