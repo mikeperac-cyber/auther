@@ -30,6 +30,9 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private nint _hookId;
     private LowLevelKeyboardProc? _proc;
+    private Thread? _hookThread;
+    private uint _hookThreadId;
+    private readonly ManualResetEventSlim _hookReady = new();
     private bool _dictationKeyDown;
     private bool _pttActive;
     private bool _winDictationActive;
@@ -52,23 +55,50 @@ public sealed class GlobalHotkeyService : IDisposable
         set => _escapeCaptureEnabled = value;
     }
 
+    /// <summary>
+    /// Installs the hook on a dedicated message-pumping thread. WH_KEYBOARD_LL callbacks must be
+    /// dispatched by the installing thread's message loop; keeping it off the UI thread means a busy
+    /// UI (LLM streaming, UIA, TTS) can no longer cause Windows to silently drop hotkey events.
+    /// </summary>
     public void Start()
     {
-        if (_hookId != nint.Zero) return;
+        if (_hookThread is { IsAlive: true }) return;
+        _hookReady.Reset();
+        _hookThread = new Thread(HookThreadMain) { IsBackground = true, Name = "AutherHotkeyHook" };
+        _hookThread.Start();
+        _hookReady.Wait(TimeSpan.FromSeconds(5));
+    }
+
+    private void HookThreadMain()
+    {
+        _hookThreadId = GetCurrentThreadId();
         _proc = HookCallback;
         using var curProcess = Process.GetCurrentProcess();
         using var curModule = curProcess.MainModule;
         var moduleHandle = curModule is not null ? GetModuleHandle(curModule.ModuleName) : nint.Zero;
         _hookId = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, moduleHandle, 0);
+        _hookReady.Set();
+        if (_hookId == nint.Zero) return;
+
+        while (GetMessage(out var msg, nint.Zero, 0, 0) > 0)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessage(ref msg);
+        }
+
+        UnhookWindowsHookEx(_hookId);
+        _hookId = nint.Zero;
     }
 
     public void Stop()
     {
-        if (_hookId != nint.Zero)
+        if (_hookThreadId != 0)
         {
-            UnhookWindowsHookEx(_hookId);
-            _hookId = nint.Zero;
+            PostThreadMessage(_hookThreadId, WM_QUIT, 0, 0);
+            _hookThreadId = 0;
         }
+        try { _hookThread?.Join(TimeSpan.FromSeconds(2)); } catch { }
+        _hookThread = null;
     }
 
     private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -116,8 +146,11 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private nint HookCallback(int nCode, nint wParam, nint lParam)
     {
-        if (nCode >= 0)
+        // An exception escaping a hook callback can break the chain for every app — never let it out.
+        try
         {
+            if (nCode >= 0)
+            {
             var msg = wParam.ToInt32();
             var isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN;
             var isUp = msg is WM_KEYUP or WM_SYSKEYUP;
@@ -147,9 +180,11 @@ public sealed class GlobalHotkeyService : IDisposable
                 EscapeTriggered?.Invoke(this, EventArgs.Empty);
             }
 
-            // Chord evaluation on every key transition (modifier state via GetAsyncKeyState)
-            if (isDown || isUp) EvaluateChords();
+                // Chord evaluation on every key transition (modifier state via GetAsyncKeyState)
+                if (isDown || isUp) EvaluateChords();
+            }
         }
+        catch { }
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }
 
@@ -171,4 +206,33 @@ public sealed class GlobalHotkeyService : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern nint GetModuleHandle(string? lpModuleName);
+
+    private const int WM_QUIT = 0x0012;
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessage(out MSG lpMsg, nint hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    private static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern nint DispatchMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostThreadMessage(uint idThread, uint msg, nint wParam, nint lParam);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public nint hwnd;
+        public uint message;
+        public nint wParam;
+        public nint lParam;
+        public uint time;
+        public int pt_x;
+        public int pt_y;
+    }
 }

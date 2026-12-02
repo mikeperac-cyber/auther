@@ -28,6 +28,7 @@ public sealed partial class ArcNotchWindow : Window
     private bool _waveformActive;
     private bool _isSpeaking;
     private bool _pointerOverCard;
+    private DateTime? _hoveredSince;
     private bool _turnInProgress;
     private bool _userCollapsedDuringTurn;
     private double _waveTick;
@@ -64,8 +65,8 @@ public sealed partial class ArcNotchWindow : Window
         _idleHideTimer.Tick += (_, _) => TryIdleHide();
         _idleHideTimer.Start();
 
-        DropdownCard.PointerEntered += (_, _) => { _pointerOverCard = true; _autoCollapseTimer.Stop(); };
-        DropdownCard.PointerExited += (_, _) => { _pointerOverCard = false; if (_isExpanded) ScheduleAutoCollapse(); };
+        DropdownCard.PointerEntered += (_, _) => { _pointerOverCard = true; _hoveredSince = null; };
+        DropdownCard.PointerExited += (_, _) => { _pointerOverCard = false; _hoveredSince = null; if (_isExpanded) ScheduleAutoCollapse(); };
 
         _app.OneBrain.PhaseChanged += (_, phase) => DispatcherQueue.TryEnqueue(() => UpdatePhase(phase));
         _app.Audio.SpeakingStateChanged += (_, speaking) => DispatcherQueue.TryEnqueue(() =>
@@ -212,6 +213,8 @@ public sealed partial class ArcNotchWindow : Window
             PromptBox.Focus(FocusState.Programmatic);
         }
         UpdateAmbientVisibility();
+        if (expanded) ScheduleAutoCollapse();
+        else { _pointerOverCard = false; _hoveredSince = null; }
     }
 
     private void OnWaveTick(object? sender, object e)
@@ -296,9 +299,20 @@ public sealed partial class ArcNotchWindow : Window
     {
         _autoCollapseTimer.Stop();
         if (!_isExpanded) return;
-        if (_pointerOverCard || _isSpeaking || _turnInProgress || _isListeningVoice) return;
+        if (_isSpeaking || _turnInProgress || _isListeningVoice) return;
         if (_pendingInlineApproval is not null) return;
         if (StatusText.Text is not ("Auther" or "Speaking")) return;
+        if (_pointerOverCard)
+        {
+            // Hovering only postpones collapse briefly — a parked cursor must not pin the sheet open.
+            _hoveredSince ??= DateTime.UtcNow;
+            if (DateTime.UtcNow - _hoveredSince.Value < TimeSpan.FromSeconds(20))
+            {
+                ScheduleAutoCollapse();
+                return;
+            }
+        }
+        _hoveredSince = null;
         SetExpanded(false);
         _userCollapsedDuringTurn = false;
         _idleHideTimer.Stop();
