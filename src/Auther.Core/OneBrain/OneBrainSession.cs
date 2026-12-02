@@ -305,7 +305,7 @@ public sealed class OneBrainSession
                 {
                     action = "open",
                     title = $"Lesson: {shortTopic}",
-                    markdown_content = $"# {shortTopic}\n\n",
+                    markdown_content = $"# {shortTopic}\n\n## Key idea\n\n## Steps\n\n## Example\n\n## Recap\n\n",
                     append = false
                 });
                 var openRes = await _tools.ExecuteAsync(
@@ -683,10 +683,14 @@ public sealed class OneBrainSession
               (narrate each step while marks draw) and "spotlight"/"highlight"/"text" marks to guide the eye.
               For teach/explain requests, circle/point at the actual on-screen elements being discussed
               (use target_text or UIA-snapped coordinates) so the user can follow along visually.
-            - TEACH MODE: for explain/teach/how-to requests the Ink Notepad ALREADY auto-opened titled with the
-              topic — do NOT open it again. Write your structured notes into it via manage_notepad (action
-              "update" or "append" with markdown_content), AND run a draw_on_screen "steps" program that points
-              at relevant screen elements while you narrate. Speak the lesson; the notepad holds the notes.
+            - TEACH MODE: for explain/teach/how-to requests the Ink Notepad ALREADY auto-opened titled
+              "Lesson: <topic>" with a section scaffold (Key idea / Steps / Example / Recap) — do NOT
+              open it again. Fill it via manage_notepad: one "update" with your opening notes, then
+              "append" short markdown chunks AS YOU GO so the user watches the lesson being written.
+              Note style: terse bullets and numbered steps, one idea per line — never paragraphs and
+              never repeat your spoken answer word-for-word. AND run a draw_on_screen "steps" program
+              that points at relevant screen elements while you narrate. Speak the lesson; the
+              notepad holds the notes.
             - Use pin_cursor when attention must stay on one spot ("look here", "this button", warnings).
             - Use suggest_followups at the end of substantive answers with 2-4 natural next-step prompts.
             - Use read_screen_text / click_ui_element / type_text_or_hotkey / open_or_focus_app proactively when the user

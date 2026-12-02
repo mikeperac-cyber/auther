@@ -34,6 +34,7 @@ public sealed class GlobalHotkeyService : IDisposable
     private uint _hookThreadId;
     private readonly ManualResetEventSlim _hookReady = new();
     private bool _dictationKeyDown;
+    private bool _spaceDown;
     private bool _pttActive;
     private bool _winDictationActive;
     private bool _ctrlWasDown;
@@ -157,10 +158,19 @@ public sealed class GlobalHotkeyService : IDisposable
             var vkCode = (uint)Marshal.ReadInt32(lParam);
 
             var altDown = (GetAsyncKeyState((int)VK_MENU) & 0x8000) != 0;
-            if (vkCode == VK_SPACE && altDown && isDown)
+            if (vkCode == VK_SPACE)
             {
-                WakeTriggered?.Invoke(this, EventArgs.Empty);
-                return new nint(1); // suppress system menu chime
+                // Edge-triggered: holding Alt+Space must not retrigger on key auto-repeat.
+                if (isDown && altDown)
+                {
+                    if (!_spaceDown)
+                    {
+                        _spaceDown = true;
+                        WakeTriggered?.Invoke(this, EventArgs.Empty);
+                    }
+                    return new nint(1); // suppress system menu chime
+                }
+                if (isUp) _spaceDown = false;
             }
             else if (vkCode == VK_RCONTROL)
             {

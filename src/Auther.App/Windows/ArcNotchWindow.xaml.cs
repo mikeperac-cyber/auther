@@ -102,7 +102,12 @@ public sealed partial class ArcNotchWindow : Window
             SetExpanded(true);
             AddActivityRow("\uE7BA", $"Needs approval: {req.ToolName}", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
         });
-        _app.Hotkeys.WakeTriggered += (_, _) => DispatcherQueue.TryEnqueue(OpenAndFocusSheet);
+        // Alt+Space = talk: starts/stops voice capture exactly like the mic button,
+        // without stealing focus from the app you're working in.
+        _app.Hotkeys.WakeTriggered += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            try { OnVoiceTalkClicked(this, new RoutedEventArgs()); } catch { }
+        });
     }
 
     public void OpenAndFocusSheet()
