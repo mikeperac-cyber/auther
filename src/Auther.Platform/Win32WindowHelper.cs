@@ -75,6 +75,55 @@ public static class Win32WindowHelper
         SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, nint.Zero);
     }
 
+    // ---- WM_NCHITTEST caption-drag subclass ---------------------------------
+    // Returns HTCAPTION for the top caption strip so the window drags natively,
+    // independent of XAML pointer routing. RightExclusionPx keeps the top-right
+    // button zone (badge + close) clickable.
+
+    private const int GWLP_WNDPROC = -4;
+    private const uint WM_NCHITTEST = 0x0084;
+    private const int WM_NCDESTROY = 0x0082;
+
+    private delegate nint WndProcDelegate(nint hwnd, uint msg, nint wParam, nint lParam);
+    private sealed record SubclassState(nint OldProc, int CaptionHeightPx, int RightExclusionPx);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<nint, SubclassState> _subclasses = new();
+    private static readonly WndProcDelegate _wndProc = CustomWndProc;
+
+    /// <summary>Subclass hwnd so its top <paramref name="captionHeightPx"/> strip drags like a caption.</summary>
+    public static void EnableCaptionDrag(nint hwnd, int captionHeightPx, int rightExclusionPx = 0)
+    {
+        if (hwnd == nint.Zero || _subclasses.ContainsKey(hwnd)) return;
+        var oldProc = SetWindowLongPtr(hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(_wndProc));
+        if (oldProc == nint.Zero) return;
+        _subclasses[hwnd] = new SubclassState(oldProc, captionHeightPx, rightExclusionPx);
+    }
+
+    private static nint CustomWndProc(nint hwnd, uint msg, nint wParam, nint lParam)
+    {
+        if (msg == WM_NCHITTEST && _subclasses.TryGetValue(hwnd, out var s))
+        {
+            var lx = unchecked((short)(lParam.ToInt32() & 0xFFFF));
+            var ly = unchecked((short)((lParam.ToInt32() >> 16) & 0xFFFF));
+            var pt = new POINT { X = lx, Y = ly };
+            if (ScreenToClient(hwnd, ref pt) &&
+                pt.Y >= 0 && pt.Y < s.CaptionHeightPx &&
+                GetClientRect(hwnd, out var rc) &&
+                pt.X < rc.Right - s.RightExclusionPx)
+            {
+                return HTCAPTION;
+            }
+        }
+        else if (msg == WM_NCDESTROY && _subclasses.TryRemove(hwnd, out var dead))
+        {
+            // Chain destroy so the original proc still tears down cleanly.
+            return CallWindowProc(dead.OldProc, hwnd, msg, wParam, lParam);
+        }
+
+        return _subclasses.TryGetValue(hwnd, out var st)
+            ? CallWindowProc(st.OldProc, hwnd, msg, wParam, lParam)
+            : DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+
     public static void SetExcludeFromCapture(nint hwnd, bool exclude)
     {
         if (hwnd == nint.Zero) return;
@@ -149,6 +198,10 @@ public static class Win32WindowHelper
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern bool GetMonitorInfo(nint hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(nint hwnd, ref POINT lpPoint);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd, out RECT lpRect);
+    [DllImport("user32.dll")] private static extern nint CallWindowProc(nint lpPrevWndFunc, nint hwnd, uint msg, nint wParam, nint lParam);
+    [DllImport("user32.dll", EntryPoint = "DefWindowProcW")] private static extern nint DefWindowProc(nint hwnd, uint msg, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(nint hwnd, uint dwAffinity);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int nCmdShow);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint crKey, byte bAlpha, uint dwFlags);

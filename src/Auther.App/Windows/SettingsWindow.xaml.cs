@@ -1,10 +1,12 @@
 using Auther.App.Shell;
 using Auther.App.Windows.Settings;
+using Auther.Platform;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Windows.UI;
+using WinRT.Interop;
 
 namespace Auther.App.Windows;
 
@@ -35,6 +37,10 @@ public sealed partial class SettingsWindow : Window
         TransparentBackdrop.MakeBorderlessCardWindow(this, TitleBarRegion, darkBorder: true);
         var scale = _app.Capture.GetPrimaryDisplay().ScaleFactor;
         AppWindow.Resize(new SizeInt32(TransparentBackdrop.DipToPx(900, scale), TransparentBackdrop.DipToPx(640, scale)));
+        Win32WindowHelper.EnableCaptionDrag(
+            WindowNative.GetWindowHandle(this),
+            TransparentBackdrop.DipToPx(48, scale),
+            TransparentBackdrop.DipToPx(180, scale));
 
         _sections = SectionCatalog.ToDictionary(
             d => d.Key,
