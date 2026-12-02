@@ -42,18 +42,13 @@ public sealed partial class SettingsWindow : Window
         BaseUrlBox.Text = _app.ActiveProfile.BaseUrl;
         ModelIdBox.Text = _app.ActiveProfile.ModelId;
         SafetyStatusText.Text = $"Active Safety Mode: {_app.OneBrain.SafetyMode}";
-        IntegrationCategoryCombo.ItemsSource = IntegrationCatalog.Categories;
-        IntegrationCategoryCombo.SelectedIndex = 0;
         ExcludeCaptureToggle.IsOn = _app.Preferences.ExcludeFromCapture;
         FullscreenGuardToggle.IsOn = _app.Preferences.FullscreenGuard;
         HideCursorToggle.IsOn = _app.Preferences.HideCursor;
         DictationVocabBox.Text = _app.Preferences.DictationCustomWords;
-        LoadVoiceOptions();
-        LoadMicDevices();
-        RefreshVocab();
-        RenderIntegrationsList();
         SelectSection("models");
         _ = LoadDetectedModelsAsync();
+        _voiceInitDone = true;
     }
 
     private readonly List<string> _detectedModelIds = new();
@@ -67,18 +62,22 @@ public sealed partial class SettingsWindow : Window
             if (found.Count == 0 || found[0].Models.Count == 0) return;
             var server = found[0];
 
+            var profiles = server.Models
+                .Select(m => new ProviderProfile { Id = "probe", Name = server.Name, Kind = server.Kind, BaseUrl = server.BaseUrl, ModelId = m })
+                .ToArray();
+            var capsResults = await Task.WhenAll(profiles.Select(p => _app.LlmRouter.GetCapabilitiesAsync(p)));
+
             var labels = new List<string>();
             _detectedModelIds.Clear();
-            foreach (var m in server.Models)
+            for (var i = 0; i < server.Models.Count; i++)
             {
-                _detectedModelIds.Add(m);
-                var tmpProfile = new ProviderProfile { Id = "probe", Name = server.Name, Kind = server.Kind, BaseUrl = server.BaseUrl, ModelId = m };
-                var caps = await _app.LlmRouter.GetCapabilitiesAsync(tmpProfile);
+                _detectedModelIds.Add(server.Models[i]);
+                var caps = capsResults[i];
                 var tags = new List<string>();
                 if (caps.SupportsVision) tags.Add("Vision");
                 if (caps.SupportsTools) tags.Add("Tools");
                 if (caps.SupportsThinking) tags.Add("Fast-NoThink");
-                labels.Add(tags.Count > 0 ? $"{m}  ·  {string.Join(" · ", tags)}" : m);
+                labels.Add(tags.Count > 0 ? $"{server.Models[i]}  ·  {string.Join(" · ", tags)}" : server.Models[i]);
             }
 
             _populatingModels = true;
@@ -192,6 +191,7 @@ public sealed partial class SettingsWindow : Window
 
     private void LoadVoiceOptions()
     {
+        _voiceInitDone = false;
         var cfg = _app.OneBrain.AudioConfig;
 
         var voices = _app.Audio.GetInstalledVoiceNames();
@@ -774,9 +774,28 @@ public sealed partial class SettingsWindow : Window
             _app.SavePreferences(_app.Preferences with { HideCursor = HideCursorToggle.IsOn });
     }
 
+    private readonly HashSet<string> _lazyLoadedSections = new(StringComparer.Ordinal);
+
+    private void EnsureSectionLoaded(string key)
+    {
+        if (!_lazyLoadedSections.Add(key)) return;
+        switch (key)
+        {
+            case "voice": LoadVoiceOptions(); break;
+            case "microphone": LoadMicDevices(); break;
+            case "dictation": RefreshVocab(); break;
+            case "mcp":
+                IntegrationCategoryCombo.ItemsSource = IntegrationCatalog.Categories;
+                IntegrationCategoryCombo.SelectedIndex = 0;
+                RenderIntegrationsList();
+                break;
+        }
+    }
+
     private void SelectSection(string key)
     {
         if (!_sections.TryGetValue(key, out var active)) return;
+        EnsureSectionLoaded(key);
         foreach (var (k, item) in _sections)
         {
             var isSelected = k == key;
