@@ -33,6 +33,8 @@ public sealed partial class ArcNotchWindow : Window
     private double _waveTick;
     private int _safetyIndex;
     private readonly DispatcherTimer _autoCollapseTimer;
+    private readonly DispatcherTimer _idleHideTimer;
+    private bool _idleTimedOut;
 
     private static readonly (SafetyMode Mode, string Label, Color Bg, Color Fg)[] SafetyModes =
     [
@@ -55,6 +57,12 @@ public sealed partial class ArcNotchWindow : Window
         // reply finishes speaking, instead of staying dropped open forever.
         _autoCollapseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         _autoCollapseTimer.Tick += (_, _) => TryAutoCollapse();
+
+        // Idle-hide: with no interaction for 30s the whole notch window disappears;
+        // any agent activity, hotkey, or dictation brings it straight back.
+        _idleHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _idleHideTimer.Tick += (_, _) => TryIdleHide();
+        _idleHideTimer.Start();
 
         DropdownCard.PointerEntered += (_, _) => { _pointerOverCard = true; _autoCollapseTimer.Stop(); };
         DropdownCard.PointerExited += (_, _) => { _pointerOverCard = false; if (_isExpanded) ScheduleAutoCollapse(); };
@@ -98,6 +106,8 @@ public sealed partial class ArcNotchWindow : Window
 
     public void OpenAndFocusSheet()
     {
+        _idleTimedOut = false;
+        _idleHideTimer.Stop();
         try { AppWindow.Show(true); } catch { }
         SetExpanded(true);
         Win32WindowHelper.ActivateWindow(WindowNative.GetWindowHandle(this));
@@ -291,14 +301,36 @@ public sealed partial class ArcNotchWindow : Window
         if (StatusText.Text is not ("Auther" or "Speaking")) return;
         SetExpanded(false);
         _userCollapsedDuringTurn = false;
+        _idleHideTimer.Stop();
+        _idleHideTimer.Start();
+    }
+
+    /// <summary>Hides the whole notch window after prolonged inactivity; any phase change or hotkey restores it.</summary>
+    private void TryIdleHide()
+    {
+        _idleHideTimer.Stop();
+        if (_isExpanded || _isSpeaking || _turnInProgress || _isListeningVoice) return;
+        if (_pointerOverCard || _pendingInlineApproval is not null) return;
+        if (StatusText.Text != "Auther") return;
+        _idleTimedOut = true;
+        UpdateAmbientVisibility();
     }
 
     private void UpdatePhase(NotchActivityPhase phase)
     {
         if (phase == NotchActivityPhase.Idle)
+        {
             ScheduleAutoCollapse();
+            _idleTimedOut = false;
+            _idleHideTimer.Stop();
+            _idleHideTimer.Start();
+        }
         else
+        {
             _autoCollapseTimer.Stop();
+            _idleTimedOut = false;
+            _idleHideTimer.Stop();
+        }
 
         StatusText.Text = phase switch
         {
@@ -346,7 +378,7 @@ public sealed partial class ArcNotchWindow : Window
 
     private void UpdateAmbientVisibility()
     {
-        var hide = _ambientHidden && !_isExpanded && StatusText.Text == "Auther";
+        var hide = (_ambientHidden || _idleTimedOut) && !_isExpanded && StatusText.Text == "Auther";
         if (hide == _windowHidden) return;
         _windowHidden = hide;
         try { if (hide) AppWindow.Hide(); else AppWindow.Show(false); } catch { }

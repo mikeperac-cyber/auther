@@ -313,15 +313,168 @@ public sealed class WasapiAudioService : IAudioService
 
     private async Task RunSpeechQueueAsync(CancellationToken ct)
     {
-        await foreach (var item in _speechQueue.Reader.ReadAllAsync(ct))
+        // Lookahead pipeline: while item N is playing, item N+1 is already being synthesized,
+        // so there is no dead air between sentences.
+        var pending = ReadAndSynthesizeAsync(ct);
+        while (true)
         {
-            if (item.Generation != Interlocked.Read(ref _speechGeneration)) continue;
+            var current = await pending;
+            if (current is null) break;
+            pending = ReadAndSynthesizeAsync(ct);
+            await PlayDequeuedItemAsync(current.Value.Item, current.Value.Synth, ct);
+        }
+    }
+
+    private async Task<((string Text, AudioConfig Config, string? ApiKey, long Generation) Item, Task<SynthesizedAudio?> Synth)?> ReadAndSynthesizeAsync(CancellationToken ct)
+    {
+        (string Text, AudioConfig Config, string? ApiKey, long Generation) item;
+        try
+        {
+            item = await _speechQueue.Reader.ReadAsync(ct);
+        }
+        catch (OperationCanceledException) { return null; }
+        catch (ChannelClosedException) { return null; }
+        if (item.Generation != Interlocked.Read(ref _speechGeneration))
+            return await ReadAndSynthesizeAsync(ct);
+        var synth = TrySynthesizeBytesAsync(item.Text, item.Config, item.ApiKey, ct);
+        return (item, synth);
+    }
+
+    private async Task PlayDequeuedItemAsync(
+        (string Text, AudioConfig Config, string? ApiKey, long Generation) item,
+        Task<SynthesizedAudio?> synthTask,
+        CancellationToken outerCt)
+    {
+        if (item.Generation != Interlocked.Read(ref _speechGeneration)) return;
+
+        CancellationTokenSource? linked = null;
+        lock (_ttsLock)
+        {
+            var prev = _currentUtteranceCts;
+            _currentUtteranceCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt, _disposeCts.Token);
+            linked = _currentUtteranceCts;
+            try { prev?.Cancel(); } catch { }
+        }
+        var ct = linked.Token;
+
+        SpeakingStateChanged?.Invoke(this, true);
+        try
+        {
+            await PlayOrSpeakAsync(item.Text, item.Config, ct, synthTask);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cleanly interrupted by StopSpeaking(), Esc, or a newer SpeakAsync call
+        }
+        catch
+        {
+            // Never allow transient audio device errors to crash the desktop host
+        }
+        finally
+        {
+            lock (_ttsLock)
+            {
+                if (ReferenceEquals(_currentUtteranceCts, linked))
+                    _currentUtteranceCts = null;
+            }
+            try { linked?.Dispose(); } catch { }
+            if (!_speechQueue.Reader.TryPeek(out var next) || next.Generation != Interlocked.Read(ref _speechGeneration))
+                SpeakingStateChanged?.Invoke(this, false);
+        }
+    }
+
+    private sealed record SynthesizedAudio(byte[] Bytes, bool IsMp3, int RawSampleRate = 24000);
+
+    /// <summary>Tries every byte-producing backend in priority order; null means fall back to SAPI.</summary>
+    private async Task<SynthesizedAudio?> TrySynthesizeBytesAsync(string text, AudioConfig config, string? apiKey, CancellationToken ct)
+    {
+        // 1. ElevenLabs Ultra-Realistic Cloud Neural (BYOK)
+        if (config.TtsBackend == TtsBackend.ElevenLabs && !string.IsNullOrWhiteSpace(apiKey))
+        {
+            var r = await TryFetchElevenLabsAsync(text, config, apiKey, ct);
+            if (r is not null) return r;
+        }
+
+        // 2. OpenAI / Local OpenAI-Compatible Neural (/v1/audio/speech)
+        if (config.TtsBackend == TtsBackend.OpenAiCompatible && !string.IsNullOrWhiteSpace(config.TtsBaseUrl))
+        {
+            var isLocal = config.TtsBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
+                          config.TtsBaseUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase);
+            if (isLocal || !string.IsNullOrWhiteSpace(apiKey))
+            {
+                var r = await TryFetchOpenAiCompatibleAsync(text, config, apiKey, ct);
+                if (r is not null) return r;
+            }
+        }
+
+        // 2.5 Microsoft Edge Neural TTS (free, fast, studio voices via edge-tts CLI)
+        if (config.TtsBackend == TtsBackend.EdgeNeural)
+        {
+            var r = await TryFetchEdgeTtsAsync(text, config, ct);
+            if (r is not null) return r;
+        }
+
+        // 3. Kokoro-82M Studio Local Neural (default & high-quality fallback for cloud backends)
+        if (config.TtsBackend != TtsBackend.WindowsSpeech)
+        {
+            var r = await TryFetchKokoroAsync(text, config, ct);
+            if (r is not null) return r;
+        }
+
+        if (ct.IsCancellationRequested) return null;
+
+        // 4. Windows OneCore WinRT synthesis → WAV bytes
+        if (_winRtSynth is not null)
+        {
             try
             {
-                await SpeakSingleUtteranceAsync(item.Text, item.Config, item.ApiKey, item.Generation, ct);
+                SelectBestWinRtVoice(_winRtSynth, config.LocalVoiceName);
+                _winRtSynth.Options.SpeakingRate = Math.Clamp(config.SpeechRate, 0.7, 1.6);
+                using var synthStream = await _winRtSynth.SynthesizeTextToStreamAsync(text).AsTask(ct);
+                var wavBytes = new byte[synthStream.Size];
+                using (var netStream = synthStream.AsStreamForRead())
+                {
+                    var read = 0;
+                    while (read < wavBytes.Length)
+                    {
+                        var n = await netStream.ReadAsync(wavBytes.AsMemory(read, wavBytes.Length - read), ct);
+                        if (n == 0) break;
+                        read += n;
+                    }
+                }
+                return new SynthesizedAudio(wavBytes, IsMp3: false);
             }
+            catch (OperationCanceledException) { return null; }
             catch { }
         }
+
+        return null;
+    }
+
+    /// <summary>Plays pre-synthesized audio, or falls back to direct SAPI speech when synthesis produced nothing.</summary>
+    private async Task PlayOrSpeakAsync(string text, AudioConfig config, CancellationToken ct, Task<SynthesizedAudio?> synthTask)
+    {
+        SynthesizedAudio? audio = null;
+        try { audio = await synthTask; }
+        catch (OperationCanceledException) { return; }
+        catch { }
+
+        if (audio is not null && !ct.IsCancellationRequested)
+        {
+            await PlayAudioBytesAsync(audio.Bytes, audio.IsMp3, ct, audio.RawSampleRate);
+            return;
+        }
+
+        if (ct.IsCancellationRequested) return;
+
+        // Final fallback: SAPI5
+        await Task.Run(() =>
+        {
+            if (ct.IsCancellationRequested) return;
+            SelectBestSapiVoice(config.LocalVoiceName);
+            _sapiFallback.Rate = (int)Math.Clamp(Math.Round((config.SpeechRate - 1.0) * 6.0), -3, 5);
+            _sapiFallback.Speak(text);
+        }, ct);
     }
 
     private async Task SpeakSingleUtteranceAsync(string text, AudioConfig config, string? apiKey, long generation, CancellationToken outerCt)
@@ -341,77 +494,8 @@ public sealed class WasapiAudioService : IAudioService
         SpeakingStateChanged?.Invoke(this, true);
         try
         {
-            // 1. ElevenLabs Ultra-Realistic Cloud Neural (BYOK)
-            if (config.TtsBackend == TtsBackend.ElevenLabs && !string.IsNullOrWhiteSpace(apiKey))
-            {
-                if (await TrySpeakElevenLabsAsync(text, config, apiKey, ct))
-                    return;
-            }
-
-            // 2. OpenAI / Local OpenAI-Compatible Neural (/v1/audio/speech)
-            if (config.TtsBackend == TtsBackend.OpenAiCompatible && !string.IsNullOrWhiteSpace(config.TtsBaseUrl))
-            {
-                var isLocal = config.TtsBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
-                              config.TtsBaseUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase);
-                if (isLocal || !string.IsNullOrWhiteSpace(apiKey))
-                {
-                    if (await TrySpeakOpenAiCompatibleAsync(text, config, apiKey, ct))
-                        return;
-                }
-            }
-
-            // 2.5 Microsoft Edge Neural TTS (free, fast, studio voices via edge-tts CLI)
-            if (config.TtsBackend == TtsBackend.EdgeNeural)
-            {
-                if (await TrySpeakEdgeTtsAsync(text, config, ct))
-                    return;
-            }
-
-            // 3. Kokoro-82M Studio Local Neural (default & high-quality fallback for cloud backends)
-            if (config.TtsBackend != TtsBackend.WindowsSpeech)
-            {
-                if (await TrySpeakKokoroAsync(text, config, ct))
-                    return;
-            }
-
-            if (ct.IsCancellationRequested) return;
-
-            // 4. Instant Windows OneCore WinRT fallback
-            if (_winRtSynth is not null)
-            {
-                try
-                {
-                    SelectBestWinRtVoice(_winRtSynth, config.LocalVoiceName);
-                    _winRtSynth.Options.SpeakingRate = Math.Clamp(config.SpeechRate, 0.7, 1.6);
-                    using var synthStream = await _winRtSynth.SynthesizeTextToStreamAsync(text).AsTask(ct);
-                    var wavBytes = new byte[synthStream.Size];
-                    using (var netStream = synthStream.AsStreamForRead())
-                    {
-                        var read = 0;
-                        while (read < wavBytes.Length)
-                        {
-                            var n = await netStream.ReadAsync(wavBytes.AsMemory(read, wavBytes.Length - read), ct);
-                            if (n == 0) break;
-                            read += n;
-                        }
-                    }
-                    await PlayAudioBytesAsync(wavBytes, isMp3: false, ct);
-                    return;
-                }
-                catch (OperationCanceledException) { return; }
-                catch { }
-            }
-
-            if (ct.IsCancellationRequested) return;
-
-            // 5. Final fallback: SAPI5
-            await Task.Run(() =>
-            {
-                if (ct.IsCancellationRequested) return;
-                SelectBestSapiVoice(config.LocalVoiceName);
-                _sapiFallback.Rate = (int)Math.Clamp(Math.Round((config.SpeechRate - 1.0) * 6.0), -3, 5);
-                _sapiFallback.Speak(text);
-            }, ct);
+            await PlayOrSpeakAsync(text, config, ct,
+                TrySynthesizeBytesAsync(text, config, apiKey, ct));
         }
         catch (OperationCanceledException)
         {
@@ -434,7 +518,7 @@ public sealed class WasapiAudioService : IAudioService
         }
     }
 
-    private async Task<bool> TrySpeakKokoroAsync(string text, AudioConfig config, CancellationToken ct)
+    private async Task<SynthesizedAudio?> TryFetchKokoroAsync(string text, AudioConfig config, CancellationToken ct)
     {
         try
         {
@@ -447,14 +531,14 @@ public sealed class WasapiAudioService : IAudioService
                 else
                 {
                     _ = Task.Run(() => WarmupLocalNeuralAsync(_disposeCts.Token));
-                    return false;
+                    return null;
                 }
             }
 
-            if (_kokoroSynth is null) return false;
+            if (_kokoroSynth is null) return null;
 
             var voice = ResolveKokoroVoice(config.KokoroVoiceId);
-            if (voice is null) return false;
+            if (voice is null) return null;
 
             var pipeline = new KokoroTTSPipelineConfig
             {
@@ -473,17 +557,16 @@ public sealed class WasapiAudioService : IAudioService
                 _kokoroInferGate.Release();
             }
 
-            if (ct.IsCancellationRequested || audioBytes.Length == 0) return false;
-            await PlayAudioBytesAsync(audioBytes, isMp3: false, ct, defaultRawSampleRate: 24000);
-            return true;
+            if (ct.IsCancellationRequested || audioBytes.Length == 0) return null;
+            return new SynthesizedAudio(audioBytes, IsMp3: false);
         }
         catch when (!ct.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
     }
 
-    private async Task<bool> TrySpeakElevenLabsAsync(string text, AudioConfig config, string apiKey, CancellationToken ct)
+    private async Task<SynthesizedAudio?> TryFetchElevenLabsAsync(string text, AudioConfig config, string apiKey, CancellationToken ct)
     {
         try
         {
@@ -508,20 +591,18 @@ public sealed class WasapiAudioService : IAudioService
             });
             req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req, ct);
-            if (!resp.IsSuccessStatusCode) return false;
+            if (!resp.IsSuccessStatusCode) return null;
 
             var mp3Bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-            if (mp3Bytes.Length == 0) return false;
-            await PlayAudioBytesAsync(mp3Bytes, isMp3: true, ct);
-            return true;
+            return mp3Bytes.Length == 0 ? null : new SynthesizedAudio(mp3Bytes, IsMp3: true);
         }
         catch when (!ct.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
     }
 
-    private async Task<bool> TrySpeakOpenAiCompatibleAsync(string text, AudioConfig config, string? apiKey, CancellationToken ct)
+    private async Task<SynthesizedAudio?> TryFetchOpenAiCompatibleAsync(string text, AudioConfig config, string? apiKey, CancellationToken ct)
     {
         try
         {
@@ -546,16 +627,14 @@ public sealed class WasapiAudioService : IAudioService
 
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req, ct);
-            if (!resp.IsSuccessStatusCode) return false;
+            if (!resp.IsSuccessStatusCode) return null;
 
             var mp3Bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-            if (mp3Bytes.Length == 0) return false;
-            await PlayAudioBytesAsync(mp3Bytes, isMp3: true, ct);
-            return true;
+            return mp3Bytes.Length == 0 ? null : new SynthesizedAudio(mp3Bytes, IsMp3: true);
         }
         catch when (!ct.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
     }
 
@@ -606,10 +685,10 @@ public sealed class WasapiAudioService : IAudioService
         return _edgeTtsExe;
     }
 
-    private async Task<bool> TrySpeakEdgeTtsAsync(string text, AudioConfig config, CancellationToken ct)
+    private async Task<SynthesizedAudio?> TryFetchEdgeTtsAsync(string text, AudioConfig config, CancellationToken ct)
     {
         var cmd = ResolveEdgeTtsCommand();
-        if (cmd is null) return false;
+        if (cmd is null) return null;
         var inFile = Path.Combine(Path.GetTempPath(), $"auther-tts-{Guid.NewGuid():N}.txt");
         var outFile = Path.Combine(Path.GetTempPath(), $"auther-tts-{Guid.NewGuid():N}.mp3");
         try
@@ -630,7 +709,7 @@ public sealed class WasapiAudioService : IAudioService
                 CreateNoWindow = true
             };
             using var proc = Process.Start(psi);
-            if (proc is null) return false;
+            if (proc is null) return null;
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
             try
@@ -640,17 +719,15 @@ public sealed class WasapiAudioService : IAudioService
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
-                return false;
+                return null;
             }
-            if (proc.ExitCode != 0 || !File.Exists(outFile)) return false;
+            if (proc.ExitCode != 0 || !File.Exists(outFile)) return null;
             var mp3 = await File.ReadAllBytesAsync(outFile, ct);
-            if (mp3.Length == 0) return false;
-            await PlayAudioBytesAsync(mp3, isMp3: true, ct);
-            return true;
+            return mp3.Length == 0 ? null : new SynthesizedAudio(mp3, IsMp3: true);
         }
         catch when (!ct.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
         finally
         {
