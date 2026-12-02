@@ -1,10 +1,12 @@
 using System.Runtime.InteropServices;
 using Auther.Platform;
 using Microsoft.UI.Composition;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
 using Windows.UI;
 using WinRT.Interop;
 
@@ -120,11 +122,43 @@ public static class TransparentBackdrop
 
         if (dragRegion is not null)
         {
+            // Poll-based drag: immune to XAML pointer-capture/move delivery quirks.
+            // The timer only runs while the left button is held on the drag region.
+            var dragTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+            dragTimer.Interval = TimeSpan.FromMilliseconds(15);
+            PointInt32 dragOffset = default;
+            bool dragging = false;
+
+            void StopDrag()
+            {
+                dragging = false;
+                dragTimer.Stop();
+            }
+
+            dragTimer.Tick += (_, _) =>
+            {
+                if (!dragging || !Win32WindowHelper.IsLeftButtonDown())
+                {
+                    StopDrag();
+                    return;
+                }
+                var (cx, cy) = Win32WindowHelper.GetCursorScreenPoint();
+                window.AppWindow.Move(new PointInt32(dragOffset.X + cx, dragOffset.Y + cy));
+            };
+
             dragRegion.PointerPressed += (_, e) =>
             {
-                if (e.GetCurrentPoint(dragRegion).Properties.IsLeftButtonPressed)
-                    Win32WindowHelper.BeginWindowDrag(hwnd);
+                if (!e.GetCurrentPoint(dragRegion).Properties.IsLeftButtonPressed || dragging)
+                    return;
+                var (cx, cy) = Win32WindowHelper.GetCursorScreenPoint();
+                var pos = window.AppWindow.Position;
+                dragOffset = new PointInt32(pos.X - cx, pos.Y - cy);
+                dragging = true;
+                dragTimer.Start();
             };
+            dragRegion.PointerReleased += (_, _) => StopDrag();
+            dragRegion.PointerCanceled += (_, _) => StopDrag();
+            dragRegion.PointerCaptureLost += (_, _) => StopDrag();
         }
     }
 
