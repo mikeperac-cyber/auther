@@ -328,11 +328,15 @@ public sealed class OneBrainSession
                 var isLocalOllama = UniversalLlmRouter.IsOllamaProfile(profile);
                 var caps = await _llm.GetCapabilitiesAsync(profile, ct);
                 var needsPixelVision = caps.SupportsVision && (!isLocalOllama || PromptNeedsVisualImage(lower));
+                // UIA enumeration is the slowest context step — skip it entirely for prompts with
+                // no screen/action cues so general-knowledge questions get a lean, fast turn.
+                var wantsScreenCtx = PromptNeedsVisualImage(lower);
 
                 var display = _capture.GetPrimaryDisplay();
-                // UIA control enumeration is the slowest context step — run it concurrently with pixel capture.
                 var uiaDisplay = display;
-                var controlsTask = Task.Run(() => _uia.GetInteractiveControls(uiaDisplay, isLocalOllama ? 12 : 28), ct);
+                var controlsTask = wantsScreenCtx
+                    ? Task.Run(() => _uia.GetInteractiveControls(uiaDisplay, isLocalOllama ? 12 : 28), ct)
+                    : Task.FromResult<IReadOnlyList<UiaElementInfo>>([]);
                 var captureSw = System.Diagnostics.Stopwatch.StartNew();
                 if (needsPixelVision)
                 {
@@ -378,7 +382,10 @@ public sealed class OneBrainSession
                             $"({(int)l.Bounds.Center.X},{(int)l.Bounds.Center.Y}) {l.Text}"));
                 }
 
-                enrichedPrompt = $"[Foreground: {fg.ProcessName} - \"{fg.WindowTitle}\"]\n[UIA Controls: {ctrlSummary}]{ocrBlock}\n\nUser request: {userPrompt}";
+                var uiaBlock = controls.Count > 0
+                    ? $"[UIA Controls: {ctrlSummary}]"
+                    : string.Empty;
+                enrichedPrompt = $"[Foreground: {fg.ProcessName} - \"{fg.WindowTitle}\"]{uiaBlock}{ocrBlock}\n\nUser request: {userPrompt}";
                 Trace($"context: capture={captureMs}ms vision={needsPixelVision} ocr={ocrSource} lines={ocrSnap?.Lines.Count ?? 0} controls={controls.Count} total={ctxSw.ElapsedMilliseconds}ms");
             }
             catch { }
