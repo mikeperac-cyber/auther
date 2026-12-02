@@ -74,7 +74,7 @@ public sealed partial class MicrophoneSection : UserControl
     {
         if (sender is Button { Tag: "alibaba-stt" })
         {
-            SttBaseUrlBox.Text = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+            SttBaseUrlBox.Text = "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1";
             SttModelBox.Text = "qwen3-asr-flash";
         }
     }

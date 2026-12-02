@@ -253,7 +253,9 @@ public sealed class DictationController : IDisposable
             // Alibaba Cloud Model Studio (DashScope) has no /audio/transcriptions — speech models
             // run through chat completions with an input_audio message instead.
             var isDashScope = config.SttBaseUrl.Contains("aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
-                              config.SttBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase);
+                              config.SttBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase) ||
+                              config.SttBaseUrl.Contains("qwencloudapi.com", StringComparison.OrdinalIgnoreCase) ||
+                              config.SttBaseUrl.Contains("maas.", StringComparison.OrdinalIgnoreCase);
             if (isDashScope && !config.SttBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) &&
                 !config.SttBaseUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase))
             {

@@ -93,7 +93,9 @@ public sealed partial class VoiceSection : UserControl
         // DashScope uses its own voice IDs — the OpenAI catalog cards don't apply.
         var dashScopeTts = backend == TtsBackend.OpenAiCompatible &&
             (cfg.TtsBaseUrl.Contains("aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
-             cfg.TtsBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase));
+             cfg.TtsBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase) ||
+             cfg.TtsBaseUrl.Contains("qwencloudapi.com", StringComparison.OrdinalIgnoreCase) ||
+             cfg.TtsBaseUrl.Contains("maas.", StringComparison.OrdinalIgnoreCase));
         VoiceCardsSection.Visibility = (backend == TtsBackend.WindowsSpeech || dashScopeTts)
             ? Visibility.Collapsed
             : Visibility.Visible;

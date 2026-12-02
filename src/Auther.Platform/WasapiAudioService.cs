@@ -405,7 +405,9 @@ public sealed class WasapiAudioService : IAudioService
                 // Alibaba Cloud Model Studio (DashScope, incl. Singapore/ap-southeast-1) exposes TTS
                 // through its native SpeechSynthesizer API, not /audio/speech.
                 var isDashScope = config.TtsBaseUrl.Contains("aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
-                                  config.TtsBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase);
+                                  config.TtsBaseUrl.Contains("dashscope", StringComparison.OrdinalIgnoreCase) ||
+                                  config.TtsBaseUrl.Contains("qwencloudapi.com", StringComparison.OrdinalIgnoreCase) ||
+                                  config.TtsBaseUrl.Contains("maas.", StringComparison.OrdinalIgnoreCase);
                 if (isDashScope && !isLocal)
                 {
                     var r = await TryFetchDashScopeTtsAsync(text, config, apiKey, ct);
@@ -658,7 +660,7 @@ public sealed class WasapiAudioService : IAudioService
 
             var model = config.TtsModel.Trim();
             if (model.Length == 0 || model is "gpt-4o-mini-tts" or "tts-1" or "tts-1-hd")
-                model = "cosyvoice-v2";
+                model = "cosyvoice-v3-flash";
 
             var voice = config.TtsVoice.Trim();
             if (voice.Length == 0 || voice is "coral" or "alloy" or "echo" or "fable" or "onyx" or "nova" or "shimmer")

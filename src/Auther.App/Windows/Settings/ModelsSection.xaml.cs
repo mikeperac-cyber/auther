@@ -135,7 +135,7 @@ public sealed partial class ModelsSection : UserControl
             "gemini" => ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
             "openrouter" => ("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4"),
             "groq" => ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
-            "alibaba" => ("Alibaba Cloud Model Studio (Singapore)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "qwen-vl-plus"),
+            "alibaba" => ("Alibaba Cloud Model Studio (Singapore)", "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1", "qwen3-vl-plus"),
             _ => ("Custom Provider", "http://localhost:11434/v1", "qwen3.5:4b")
         };
         ProfileNameBox.Text = name;
