@@ -419,7 +419,13 @@ public sealed partial class App : Application
     {
         try
         {
-            var found = await LlmRouter.ProbeLocalServersAsync();
+            // Retry a few times: Ollama may be started after Auther launches.
+            IReadOnlyList<DiscoveredServer> found = [];
+            for (var attempt = 0; attempt < 4 && found.Count == 0; attempt++)
+            {
+                if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(15));
+                found = await LlmRouter.ProbeLocalServersAsync();
+            }
             if (found.Count == 0 || found[0].Models.Count == 0) return;
 
             var best = found[0];
@@ -444,9 +450,15 @@ public sealed partial class App : Application
                 Database.SaveProfile(ActiveProfile);
                 _ = await LlmRouter.GetCapabilitiesAsync(ActiveProfile);
                 _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.RefreshActiveModelDisplay());
-                // Single-model invariant: eject every other resident Ollama model from VRAM.
-                _ = LlmRouter.UnloadOtherOllamaModelsAsync(best.BaseUrl, chosenModel)
-                    .ContinueWith(t => LogTraceLine($"ollama unload others: {t.Result} model(s) ejected"), TaskContinuationOptions.OnlyOnRanToCompletion);
+                // Single-model invariant: eject every other resident Ollama model from VRAM,
+                // then pre-load the chosen model so the first request skips load latency.
+                _ = Task.Run(async () =>
+                {
+                    var ejected = await LlmRouter.UnloadOtherOllamaModelsAsync(best.BaseUrl, chosenModel);
+                    LogTraceLine($"ollama unload others: {ejected} model(s) ejected");
+                    var warmed = await LlmRouter.WarmupOllamaModelAsync(best.BaseUrl, chosenModel);
+                    LogTraceLine($"ollama warmup {chosenModel}: {(warmed ? "loaded" : "failed")}");
+                });
             }
             else if (best.Kind == ProviderKind.Ollama)
             {

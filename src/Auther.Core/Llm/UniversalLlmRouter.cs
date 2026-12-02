@@ -196,6 +196,33 @@ public sealed class UniversalLlmRouter : IDisposable
         return unloaded;
     }
 
+    /// <summary>
+    /// Pre-loads a model into VRAM with a minimal /api/generate call (num_predict=1, keep_alive=6m)
+    /// so the first real request doesn't pay model-load latency. Fire-and-forget safe.
+    /// </summary>
+    public async Task<bool> WarmupOllamaModelAsync(string ollamaBaseUrl, string modelId, CancellationToken ct = default)
+    {
+        try
+        {
+            var origin = GetOllamaOrigin(ollamaBaseUrl);
+            var body = JsonSerializer.Serialize(new
+            {
+                model = modelId,
+                prompt = "hi",
+                stream = false,
+                keep_alive = "6m",
+                options = new { num_predict = 1, num_ctx = 4096 }
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{origin}/api/generate")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+            using var resp = await _http.SendAsync(req, ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
     public static ModelCapabilities ParseOllamaShowCapabilities(string json)
     {
         try
