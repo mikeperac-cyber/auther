@@ -33,7 +33,7 @@ public static class Program
     {
         if (args.Length >= 1 && args[0] == "--register")
         {
-            var extId = args.Length >= 2 ? args[1] : "autherbrowserextensionpinnedid00";
+            var extId = args.Length >= 2 ? args[1] : "nleighncpbnlbmlmjdoapabfmanflbed";
             RegisterNativeHost(extId);
             Console.WriteLine($"Registered {HostName} for extension {extId}.");
             return 0;

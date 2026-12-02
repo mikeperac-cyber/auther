@@ -3,6 +3,7 @@
   "name": "Auther Browser Bridge",
   "version": "2.0.0",
   "description": "Connects your signed-in Chrome tabs to Auther for task tab-group automation, ref snapshots, and proof screenshots.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxBxK5f7Jpxi6govJqPKP0bxzqBmLKAtXYheBf+WW8ZlRY/Uatd/cHuQ5Kmg14rouSvHWKOJtR6IYoDX6mS0TAKjmL8kJMrJpxWPE96luk43MomUSxd6ypK4OlMmM441DVmpIWepg49eiIjO0sdvdEQaSXXpcRt7xQu6BZzFkfN9HpAHVY3obWGqFg9hjifj1EtNX9mvhu7yT67ZL6vg5xxkgjfJmkRnFrn51i+vCUHqQjr+QF06kh4t+KBR3Fm7CerO4Fbff/VeG7eSmnHFYXwE9a8eP6fDO3cP02k1z8ze8aO+Hy3c/T35Ud9mjxVa/X2JSU2raFaIVic+TXGHu3wIDAQAB",
   "permissions": [
     "nativeMessaging",
     "tabs",

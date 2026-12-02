@@ -41,6 +41,13 @@ if ($LASTEXITCODE -gt 7) { throw "robocopy failed with exit code $LASTEXITCODE" 
 # Also include BrowserHost & Chrome extension inside current/
 if (Test-Path $browserHostDir) {
     Copy-Item -Path (Join-Path $browserHostDir "Auther.BrowserHost.*") -Destination $installDir -Force
+    # Register the Chrome native-messaging host so the unpacked extension can reach the bridge.
+    # The extension ID is pinned by the manifest "key" field (see browser-extension/manifest.json).
+    $hostExe = Join-Path $installDir "Auther.BrowserHost.exe"
+    if (Test-Path $hostExe) {
+        & $hostExe --register 2>$null | Out-Null
+        Write-Host "Registered Chrome native messaging host com.auther.browser_host." -ForegroundColor DarkGray
+    }
 }
 $extSrc = Join-Path $repoRoot "browser-extension"
 if (Test-Path $extSrc) {
