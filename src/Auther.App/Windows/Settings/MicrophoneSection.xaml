@@ -1,0 +1,51 @@
+<UserControl
+    x:Class="Auther.App.Windows.Settings.MicrophoneSection"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <StackPanel Spacing="14">
+        <Border Style="{StaticResource StudioCardStyle}">
+            <StackPanel Spacing="12">
+                <TextBlock Text="Input Device" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                <ComboBox x:Name="MicDeviceCombo" HorizontalAlignment="Stretch" SelectionChanged="OnMicDeviceChanged" />
+                <TextBlock Text="Live Input Level" FontSize="12" Foreground="#8E8E93" />
+                <ProgressBar x:Name="MicLevelBar" Minimum="0" Maximum="100" Value="0" Height="8" />
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button x:Name="TestMicButton" Content="Test Microphone" Style="{StaticResource GelPillButtonStyle}" Click="OnToggleMicTestClicked" />
+                    <Button x:Name="TestTranscribeButton" Content="Test 3s Speech Transcription" Style="{StaticResource IceGelPillButtonStyle}" Click="OnTestTranscribeClicked" />
+                </StackPanel>
+                <TextBlock x:Name="TranscribeTestResultText" Text="" Foreground="#93C5FD" FontSize="12" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <Border Style="{StaticResource StudioCardStyle}">
+            <StackPanel Spacing="12">
+                <Grid>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Speech-to-Text Engine" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,2,0,0">
+                            <Ellipse x:Name="SttStatusDot" Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" />
+                            <TextBlock x:Name="SttStatusText" Text="Local Whisper (base.en) ready · offline &amp; fast" FontSize="12" Foreground="#9A9AA4" />
+                        </StackPanel>
+                    </StackPanel>
+                    <ToggleSwitch x:Name="PreferLocalWhisperToggle" IsOn="True" Toggled="OnPreferLocalWhisperToggled" HorizontalAlignment="Right" OnContent="Local Whisper" OffContent="Cloud API" />
+                </Grid>
+                <Border Height="1" Background="#2B2B30" />
+                <TextBlock Text="Optional Cloud STT Override (Groq whisper-large-v3-turbo or OpenAI whisper-1)" FontSize="12" Foreground="#8E8E93" />
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.4*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="SttBaseUrlBox" Header="STT Base URL" PlaceholderText="https://api.groq.com/openai/v1" />
+                    <TextBox x:Name="SttModelBox" Grid.Column="1" Header="STT Model" PlaceholderText="whisper-large-v3-turbo" />
+                </Grid>
+                <PasswordBox x:Name="SttApiKeyBox" Header="STT API Key (Windows Credential Manager)" />
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button Content="Save Cloud STT Settings" Style="{StaticResource GelPillButtonStyle}" Click="OnSaveSttConfigClicked" />
+                    <TextBlock x:Name="SttSaveStatusText" Foreground="#86EFAC" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

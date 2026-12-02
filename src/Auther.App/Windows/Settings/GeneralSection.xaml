@@ -1,0 +1,27 @@
+<UserControl
+    x:Class="Auther.App.Windows.Settings.GeneralSection"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <StackPanel Spacing="14">
+        <Border Style="{StaticResource StudioCardStyle}">
+            <StackPanel Spacing="14">
+                <Grid>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Exclude Auther from screen captures" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <TextBlock Text="Keeps the Dynamic Island invisible in screenshots and recordings." FontSize="12" Foreground="#8E8E93" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="ExcludeCaptureToggle" IsOn="True" Toggled="OnGeneralPrefToggled" HorizontalAlignment="Right" OnContent="" OffContent="" />
+                </Grid>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Fullscreen guard" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <TextBlock Text="Suppresses popups during borderless or exclusive fullscreen games." FontSize="12" Foreground="#8E8E93" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="FullscreenGuardToggle" IsOn="True" Toggled="OnGeneralPrefToggled" HorizontalAlignment="Right" OnContent="" OffContent="" />
+                </Grid>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

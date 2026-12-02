@@ -1,0 +1,20 @@
+<UserControl
+    x:Class="Auther.App.Windows.Settings.AgentsSection"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <StackPanel Spacing="14">
+        <Border Style="{StaticResource StudioCardStyle}">
+            <StackPanel Spacing="12">
+                <TextBlock Text="Safety Guardrail Mode" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                <TextBlock Text="Controls how Auther executes OS clicks, file writes, unannotated MCP tools, and background jobs." FontSize="12" Foreground="#8E8E93" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Voice Auto" Tag="VoiceAuto" Style="{StaticResource GelPillButtonStyle}" Click="OnSafetyPresetClicked" />
+                    <Button Content="Confirm Every" Tag="ConfirmEvery" Style="{StaticResource GelPillButtonStyle}" Click="OnSafetyPresetClicked" />
+                    <Button Content="Tutor Only" Tag="TutorOnly" Style="{StaticResource GelPillButtonStyle}" Click="OnSafetyPresetClicked" />
+                </StackPanel>
+                <TextBlock x:Name="SafetyStatusText" Foreground="#86EFAC" FontSize="12" />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

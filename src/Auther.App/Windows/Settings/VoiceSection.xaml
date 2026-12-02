@@ -1,0 +1,154 @@
+<UserControl
+    x:Class="Auther.App.Windows.Settings.VoiceSection"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <StackPanel Spacing="14">
+        <!-- Engine Selector + Live Neural Status -->
+        <Border Style="{StaticResource StudioCardStyle}" Padding="16">
+            <StackPanel Spacing="12">
+                <Grid>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Voice Engine" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,2,0,0">
+                            <Ellipse x:Name="VoiceEngineDot" Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" />
+                            <TextBlock x:Name="VoiceEngineStatusText" Text="Kokoro-82M Studio Neural ready" FontSize="12" Foreground="#9A9AA4" />
+                        </StackPanel>
+                    </StackPanel>
+                    <Button x:Name="TestVoiceBtn" Content="Preview Active Voice" Style="{StaticResource IceGelPillButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnTestVoiceClicked" />
+                </Grid>
+
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="EngineBtnKokoro" Tag="KokoroLocalNeural" Grid.Column="0" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                            <TextBlock Text="Studio Neural" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="Local · Free · 14" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EngineBtnEdge" Tag="EdgeNeural" Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                            <TextBlock Text="Edge Neural" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="Free · Fast · 12" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EngineBtnElevenLabs" Tag="ElevenLabs" Grid.Column="2" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                            <TextBlock Text="ElevenLabs HD" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="Flash v2.5 · BYOK" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EngineBtnOpenAi" Tag="OpenAiCompatible" Grid.Column="3" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                            <TextBlock Text="OpenAI / Local" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="4o-mini-tts · API" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EngineBtnWindows" Tag="WindowsSpeech" Grid.Column="4" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                            <TextBlock Text="Windows" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock Text="System Voices" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Selectable Multi-Voice Studio Grid -->
+        <Border x:Name="VoiceCardsSection" Style="{StaticResource StudioCardStyle}" Padding="16">
+            <StackPanel Spacing="10">
+                <Grid>
+                    <TextBlock x:Name="VoiceGridTitle" Text="Choose a Studio Voice (click ▶ to audition)" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center" />
+                    <TextBlock x:Name="ActiveVoiceBadge" Text="Active: Heart" FontSize="11.5" FontWeight="SemiBold" Foreground="#93C5FD" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+                <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                    <Grid x:Name="VoiceCardsGrid" ColumnSpacing="10" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                    </Grid>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+
+        <!-- ElevenLabs BYOK Settings Card -->
+        <Border x:Name="ElevenLabsConfigCard" Visibility="Collapsed" Style="{StaticResource StudioCardStyle}" Padding="16">
+            <StackPanel Spacing="10">
+                <TextBlock Text="ElevenLabs Studio Configuration" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                <PasswordBox x:Name="ElevenLabsKeyBox" Header="ElevenLabs API Key (Windows Credential Manager)" PlaceholderText="sk_…" />
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="ElevenLabsModelCombo" Header="Model" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="eleven_flash_v2_5 (Ultra-Fast ~75ms)" Tag="eleven_flash_v2_5" />
+                        <ComboBoxItem Content="eleven_multilingual_v2 (Highest Fidelity)" Tag="eleven_multilingual_v2" />
+                    </ComboBox>
+                    <TextBox x:Name="ElevenLabsCustomVoiceBox" Grid.Column="1" Header="Custom Voice ID (Optional)" PlaceholderText="Override selected card ID" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button Content="Save ElevenLabs Key &amp; Settings" Style="{StaticResource IceGelPillButtonStyle}" Click="OnSaveCloudVoiceClicked" />
+                    <TextBlock x:Name="ElevenLabsStatusText" Foreground="#86EFAC" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- OpenAI / Compatible TTS Settings Card -->
+        <Border x:Name="OpenAiVoiceConfigCard" Visibility="Collapsed" Style="{StaticResource StudioCardStyle}" Padding="16">
+            <StackPanel Spacing="10">
+                <TextBlock Text="OpenAI / Local Neural Endpoint (/v1/audio/speech)" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.4*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="TtsBaseUrlBox" Header="Endpoint Base URL" PlaceholderText="https://api.openai.com/v1 or http://localhost:8880/v1" />
+                    <TextBox x:Name="TtsModelBox" Grid.Column="1" Header="Model ID" PlaceholderText="gpt-4o-mini-tts or tts-1-hd" />
+                </Grid>
+                <TextBox x:Name="VoiceStyleBox" Header="Voice Tone / Style Instructions (for gpt-4o-mini-tts)" PlaceholderText="Speak warmly, naturally, and concisely…" />
+                <PasswordBox x:Name="OpenAiTtsKeyBox" Header="API Key (optional for localhost; falls back to active LLM key)" />
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button Content="Save Endpoint &amp; Key" Style="{StaticResource IceGelPillButtonStyle}" Click="OnSaveCloudVoiceClicked" />
+                    <TextBlock x:Name="OpenAiTtsStatusText" Foreground="#86EFAC" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Windows System Voice Picker Card -->
+        <Border x:Name="WindowsVoiceCard" Visibility="Collapsed" Style="{StaticResource StudioCardStyle}" Padding="16">
+            <StackPanel Spacing="10">
+                <TextBlock Text="Installed Windows System Voices" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                <ComboBox x:Name="LocalVoiceCombo" Width="320" SelectionChanged="OnLocalVoiceChanged" />
+            </StackPanel>
+        </Border>
+
+        <!-- Speed & Foley Card -->
+        <Border Style="{StaticResource StudioCardStyle}" Padding="16">
+            <StackPanel Spacing="14">
+                <StackPanel Spacing="4">
+                    <Grid>
+                        <TextBlock x:Name="SpeechRateLabel" Text="Speaking Speed: 1.04x" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <TextBlock Text="0.75x – 1.45x" FontSize="11.5" Foreground="#8E8E93" HorizontalAlignment="Right" />
+                    </Grid>
+                    <Slider x:Name="SpeechRateSlider" Minimum="75" Maximum="145" Value="104" HorizontalAlignment="Stretch" ValueChanged="OnSpeechRateChanged" />
+                </StackPanel>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Drawing sound foley" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <TextBlock Text="Subtle felt-tip paper sound when Auther draws on your screen." FontSize="12" Foreground="#8E8E93" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="FoleyToggle" IsOn="True" Toggled="OnFoleyToggled" HorizontalAlignment="Right" OnContent="" OffContent="" />
+                </Grid>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
