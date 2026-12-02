@@ -30,7 +30,8 @@
                         Padding="4,3,8,3"
                         CornerRadius="14"
                         Click="OnToggleExpandClicked"
-                        ToolTipService.ToolTip="Open Auther Studio Sheet (Alt+Space)">
+                        ToolTipService.ToolTip="Open Auther Studio Sheet (Alt+Space)"
+                        AutomationProperties.Name="Open Auther Studio Sheet">
                         <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                             <Path
                                 Width="13"
@@ -83,7 +84,8 @@
                         BorderThickness="0"
                         Foreground="#FCD34D"
                         Click="OnReadScreenClicked"
-                        ToolTipService.ToolTip="Read Screen Aloud with Live Spotlight">
+                        ToolTipService.ToolTip="Read Screen Aloud with Live Spotlight"
+                        AutomationProperties.Name="Read Screen Aloud">
                         <FontIcon Glyph="&#xE736;" FontSize="12.5" />
                     </Button>
 
@@ -97,7 +99,8 @@
                         BorderThickness="0"
                         Foreground="#D4D4DC"
                         Click="OnVoiceTalkClicked"
-                        ToolTipService.ToolTip="Talk to Auther (Click to start/stop)">
+                        ToolTipService.ToolTip="Talk to Auther (Click to start/stop)"
+                        AutomationProperties.Name="Talk to Auther">
                         <FontIcon Glyph="&#xE720;" FontSize="12.5" />
                     </Button>
 
@@ -111,7 +114,8 @@
                         BorderThickness="0"
                         Foreground="#93C5FD"
                         Click="OnToggleVoiceOutputClicked"
-                        ToolTipService.ToolTip="Voice Replies ON (Click to mute/stop)">
+                        ToolTipService.ToolTip="Voice Replies ON (Click to mute/stop)"
+                        AutomationProperties.Name="Toggle Voice Replies">
                         <FontIcon x:Name="SpeakerGlyph" Glyph="&#xE767;" FontSize="12.5" />
                     </Button>
 
@@ -124,7 +128,8 @@
                         BorderThickness="0"
                         Foreground="#D4D4DC"
                         Click="OnPopNotepadClicked"
-                        ToolTipService.ToolTip="Pop Out Floating Ink Notepad">
+                        ToolTipService.ToolTip="Pop Out Floating Ink Notepad"
+                        AutomationProperties.Name="Open Ink Notepad">
                         <FontIcon Glyph="&#xE70B;" FontSize="12.5" />
                     </Button>
 
@@ -137,7 +142,8 @@
                         BorderThickness="0"
                         Foreground="#D4D4DC"
                         Click="OnOpenWorkShelf"
-                        ToolTipService.ToolTip="Work Shelf, Routines &amp; Agents">
+                        ToolTipService.ToolTip="Work Shelf, Routines &amp; Agents"
+                        AutomationProperties.Name="Open Work Shelf">
                         <FontIcon Glyph="&#xE99A;" FontSize="12.5" />
                     </Button>
 
@@ -150,7 +156,8 @@
                         BorderThickness="0"
                         Foreground="#D4D4DC"
                         Click="OnOpenSettings"
-                        ToolTipService.ToolTip="Settings, Voice Studio &amp; 128+ Apps">
+                        ToolTipService.ToolTip="Settings, Voice Studio &amp; 128+ Apps"
+                        AutomationProperties.Name="Open Settings">
                         <FontIcon Glyph="&#xE713;" FontSize="12.5" />
                     </Button>
 
@@ -164,7 +171,8 @@
                         BorderThickness="0"
                         Foreground="#8A8A94"
                         Click="OnToggleExpandClicked"
-                        ToolTipService.ToolTip="Expand / Collapse">
+                        ToolTipService.ToolTip="Expand / Collapse"
+                        AutomationProperties.Name="Expand or Collapse Panel">
                         <FontIcon x:Name="ChevronIcon" Glyph="&#xE70D;" FontSize="10" />
                     </Button>
                 </StackPanel>
@@ -196,7 +204,8 @@
                                     BorderThickness="1"
                                     CornerRadius="9"
                                     Padding="8,2"
-                                    ToolTipService.ToolTip="Switch Voice in Voice Studio">
+                                    ToolTipService.ToolTip="Switch Voice in Voice Studio"
+                                    AutomationProperties.Name="Switch Voice">
                                     <StackPanel Orientation="Horizontal" Spacing="5">
                                         <Ellipse Width="6" Height="6" Fill="#22C55E" VerticalAlignment="Center" />
                                         <TextBlock x:Name="ActiveVoiceChipText" Text="Heart · Neural" Foreground="#86EFAC" FontSize="10.5" FontWeight="SemiBold" />
@@ -316,7 +325,7 @@
                                     BorderThickness="0"
                                     Foreground="#F5F5F7"
                                     PlaceholderForeground="#7E7E8A"
-                                    PlaceholderText="Ask Auther or type 'find ...'"
+                                    PlaceholderText="Ask Auther or type 'find …'"
                                     FontSize="12.5"
                                     KeyDown="OnPromptKeyDown" />
                             </Border>
@@ -333,7 +342,8 @@
                                 BorderThickness="1"
                                 Foreground="#E5E5EA"
                                 Click="OnSpawnJobClicked"
-                                ToolTipService.ToolTip="Run as Autonomous Background Agent">
+                                ToolTipService.ToolTip="Run as Autonomous Background Agent"
+                                AutomationProperties.Name="Run as Background Agent">
                                 <FontIcon Glyph="&#xE99A;" FontSize="13" />
                             </Button>
                         </Grid>

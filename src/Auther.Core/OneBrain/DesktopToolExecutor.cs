@@ -341,7 +341,8 @@ public sealed class DesktopToolExecutor
         _overlay.FlashClickTarget(target, button);
         CursorActionRequested?.Invoke(this, (target, $"Clicking ({target.X:F0}, {target.Y:F0})"));
         _input.ClickAt(target, display, button);
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Clicked ({target.X:F0}, {target.Y:F0}) [{button}, via {resolvedVia}].");
+        return new ToolExecutionResult(req.CallId, req.ToolName, true,
+            $"Clicked ({target.X:F0}, {target.Y:F0}) [{button}, via {resolvedVia}]. {PostActionState()}");
     }
 
     private ToolExecutionResult ExecuteTypeOrHotkey(ToolCallRequest req)
@@ -354,7 +355,7 @@ public sealed class DesktopToolExecutor
             var keys = k.EnumerateArray().Select(e => e.GetString() ?? string.Empty).Where(s => s.Length > 0).ToList();
             _input.SendHotkeys(keys);
         }
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, "Input dispatched.");
+        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Input dispatched. {PostActionState()}");
     }
 
     private ToolExecutionResult ExecuteDrag(ToolCallRequest req)
@@ -372,7 +373,8 @@ public sealed class DesktopToolExecutor
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var app = doc.RootElement.TryGetProperty("app_name", out var a) ? a.GetString() ?? string.Empty : string.Empty;
         var ok = _input.OpenOrFocusApp(app);
-        return new ToolExecutionResult(req.CallId, req.ToolName, ok, ok ? $"Opened/focused '{app}'." : $"Failed to open '{app}'.");
+        return new ToolExecutionResult(req.CallId, req.ToolName, ok,
+            ok ? $"Opened/focused '{app}'. {PostActionState()}" : $"Failed to open '{app}'.");
     }
 
     private ToolExecutionResult ExecuteSwitchWindow(ToolCallRequest req)
@@ -631,7 +633,7 @@ public sealed class DesktopToolExecutor
             }
             _input.Scroll(display, hoverAt, direction, notches);
             CursorActionRequested?.Invoke(this, (hoverAt ?? new NormalizedPoint(500, 500), $"Scrolled {direction}"));
-            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Scrolled {direction} {notches} notch(es).");
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Scrolled {direction} {notches} notch(es). {PostActionState()}");
         }
         catch (Exception ex)
         {
@@ -650,6 +652,18 @@ public sealed class DesktopToolExecutor
         catch { }
         await Task.Delay(ms, ct);
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Waited {ms}ms.");
+    }
+
+    /// <summary>Observable post-action state (computer-use "verify, don't assume" pattern):
+    /// mutation tools report the foreground window after acting so the model can confirm the world changed.</summary>
+    private string PostActionState()
+    {
+        try
+        {
+            var fg = _uia.GetForegroundSignature();
+            return $"[Now foreground: {fg.ProcessName} — \"{fg.WindowTitle}\"]";
+        }
+        catch { return string.Empty; }
     }
 
     private static double ReadDouble(JsonElement el, string prop, double fallback = 0) =>

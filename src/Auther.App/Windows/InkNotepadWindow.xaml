@@ -38,13 +38,13 @@
 
             <!-- Paper Color Swatches + Close Ring -->
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                <Button Tag="parchment" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FBF7EC" BorderBrush="#9C8F7A" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Parchment" />
-                <Button Tag="sky" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#D7E5FF" BorderBrush="#7EA5EB" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Sky" />
-                <Button Tag="butter" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FEEEC7" BorderBrush="#D9B664" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Butter" />
-                <Button Tag="sage" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#D3F0DC" BorderBrush="#6FB88A" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Sage" />
-                <Button Tag="lavender" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#E3DEFF" BorderBrush="#9A8CE8" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Lavender" />
-                <Button Tag="peach" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FFDDC9" BorderBrush="#DC946B" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Peach" />
-                <Button Tag="rose" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FFC7E1" BorderBrush="#D17BA6" BorderThickness="1.2" Click="OnPaperColorClicked" ToolTipService.ToolTip="Rose" />
+                <Button Tag="parchment" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FBF7EC" BorderBrush="#9C8F7A" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Parchment paper" ToolTipService.ToolTip="Parchment" />
+                <Button Tag="sky" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#D7E5FF" BorderBrush="#7EA5EB" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Sky paper" ToolTipService.ToolTip="Sky" />
+                <Button Tag="butter" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FEEEC7" BorderBrush="#D9B664" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Butter paper" ToolTipService.ToolTip="Butter" />
+                <Button Tag="sage" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#D3F0DC" BorderBrush="#6FB88A" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Sage paper" ToolTipService.ToolTip="Sage" />
+                <Button Tag="lavender" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#E3DEFF" BorderBrush="#9A8CE8" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Lavender paper" ToolTipService.ToolTip="Lavender" />
+                <Button Tag="peach" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FFDDC9" BorderBrush="#DC946B" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Peach paper" ToolTipService.ToolTip="Peach" />
+                <Button Tag="rose" Width="18" Height="18" Padding="0" CornerRadius="9" Background="#FFC7E1" BorderBrush="#D17BA6" BorderThickness="1.2" Click="OnPaperColorClicked" AutomationProperties.Name="Rose paper" ToolTipService.ToolTip="Rose" />
 
                 <Border Width="1" Height="16" Background="#D9CEBC" Margin="4,0" />
 
@@ -77,7 +77,7 @@
                 BorderThickness="0"
                 Foreground="#2B2620"
                 PlaceholderForeground="#9B9285"
-                PlaceholderText="Ask Auther to write here, or start typing your own thoughts..."
+                PlaceholderText="Ask Auther to write here, or start typing your own thoughts…"
                 FontFamily="Segoe UI Variable Text"
                 FontSize="14.5"
                 ScrollViewer.VerticalScrollBarVisibility="Auto"

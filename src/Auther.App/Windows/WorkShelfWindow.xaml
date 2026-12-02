@@ -69,7 +69,7 @@
                                         BorderThickness="0"
                                         Foreground="#F5F5F7"
                                         PlaceholderForeground="#787882"
-                                        PlaceholderText="Describe an autonomous task (e.g. Research competitors and write a summary note)..."
+                                        PlaceholderText="Describe an autonomous task (e.g. Research competitors and write a summary note)…"
                                         FontSize="13" />
                                 </Border>
                                 <Button

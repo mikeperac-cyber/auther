@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Speech.Synthesis;
 using System.Text;
@@ -359,6 +360,13 @@ public sealed class WasapiAudioService : IAudioService
                 }
             }
 
+            // 2.5 Microsoft Edge Neural TTS (free, fast, studio voices via edge-tts CLI)
+            if (config.TtsBackend == TtsBackend.EdgeNeural)
+            {
+                if (await TrySpeakEdgeTtsAsync(text, config, ct))
+                    return;
+            }
+
             // 3. Kokoro-82M Studio Local Neural (default & high-quality fallback for cloud backends)
             if (config.TtsBackend != TtsBackend.WindowsSpeech)
             {
@@ -548,6 +556,106 @@ public sealed class WasapiAudioService : IAudioService
         catch when (!ct.IsCancellationRequested)
         {
             return false;
+        }
+    }
+
+    private string? _edgeTtsExe;
+    private bool _edgeTtsProbed;
+
+    /// <summary>Locates the edge-tts CLI once: prefers `uvx edge-tts`, falls back to `edge-tts`/`python -m edge_tts`.</summary>
+    private string? ResolveEdgeTtsCommand()
+    {
+        if (_edgeTtsProbed) return _edgeTtsExe;
+        _edgeTtsProbed = true;
+        foreach (var candidate in new[] { "uvx", "edge-tts" })
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(candidate, "--version")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using var p = Process.Start(psi);
+                if (p is null) continue;
+                if (p.WaitForExit(5000) && p.ExitCode == 0)
+                {
+                    _edgeTtsExe = candidate;
+                    return _edgeTtsExe;
+                }
+            }
+            catch { }
+        }
+        // Last resort: python -m edge_tts (pip-installed edge-tts package)
+        try
+        {
+            var psi = new ProcessStartInfo("python", "-m edge_tts --version")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var p = Process.Start(psi);
+            if (p is not null && p.WaitForExit(8000) && p.ExitCode == 0)
+                _edgeTtsExe = "python:-m edge_tts";
+        }
+        catch { }
+        return _edgeTtsExe;
+    }
+
+    private async Task<bool> TrySpeakEdgeTtsAsync(string text, AudioConfig config, CancellationToken ct)
+    {
+        var cmd = ResolveEdgeTtsCommand();
+        if (cmd is null) return false;
+        var inFile = Path.Combine(Path.GetTempPath(), $"auther-tts-{Guid.NewGuid():N}.txt");
+        var outFile = Path.Combine(Path.GetTempPath(), $"auther-tts-{Guid.NewGuid():N}.mp3");
+        try
+        {
+            await File.WriteAllTextAsync(inFile, text, ct);
+            var voice = string.IsNullOrWhiteSpace(config.EdgeVoiceId) ? "en-US-AvaNeural" : config.EdgeVoiceId.Trim();
+            var ratePct = (int)Math.Round((Math.Clamp(config.SpeechRate, 0.75, 1.45) - 1.0) * 100);
+            var rateArg = ratePct >= 0 ? $"+{ratePct}%" : $"{ratePct}%";
+            var args = cmd.StartsWith("python:", StringComparison.Ordinal)
+                ? $"-m edge_tts --file \"{inFile}\" --write-media \"{outFile}\" --voice {voice} --rate={rateArg}"
+                : $"edge-tts --file \"{inFile}\" --write-media \"{outFile}\" --voice {voice} --rate={rateArg}";
+            var fileName = cmd.StartsWith("python:", StringComparison.Ordinal) ? "python" : cmd;
+            var psi = new ProcessStartInfo(fileName, args)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return false;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            if (proc.ExitCode != 0 || !File.Exists(outFile)) return false;
+            var mp3 = await File.ReadAllBytesAsync(outFile, ct);
+            if (mp3.Length == 0) return false;
+            await PlayAudioBytesAsync(mp3, isMp3: true, ct);
+            return true;
+        }
+        catch when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        finally
+        {
+            try { File.Delete(inFile); } catch { }
+            try { File.Delete(outFile); } catch { }
         }
     }
 

@@ -33,7 +33,7 @@
                 <Border Background="{StaticResource IceGelGradientBrush}" CornerRadius="14" Padding="12,4" VerticalAlignment="Center">
                     <TextBlock Text="Open · Unlimited" Foreground="#0E172A" FontSize="11.5" FontWeight="SemiBold" />
                 </Border>
-                <Button Content="✕" Style="{StaticResource RingCloseButtonStyle}" Click="OnCloseClicked" />
+                <Button Content="✕" AutomationProperties.Name="Close Settings" Style="{StaticResource RingCloseButtonStyle}" Click="OnCloseClicked" />
             </StackPanel>
         </Grid>
 
@@ -409,6 +409,7 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <Button x:Name="EngineBtnKokoro" Tag="KokoroLocalNeural" Grid.Column="0" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
                                             <StackPanel Spacing="1" HorizontalAlignment="Center">
@@ -416,19 +417,25 @@
                                                 <TextBlock Text="Local · Free · 14" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
-                                        <Button x:Name="EngineBtnElevenLabs" Tag="ElevenLabs" Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                                        <Button x:Name="EngineBtnEdge" Tag="EdgeNeural" Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                <TextBlock Text="Edge Neural" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                                <TextBlock Text="Free · Fast · 12" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="EngineBtnElevenLabs" Tag="ElevenLabs" Grid.Column="2" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
                                             <StackPanel Spacing="1" HorizontalAlignment="Center">
                                                 <TextBlock Text="ElevenLabs HD" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
                                                 <TextBlock Text="Flash v2.5 · BYOK" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
-                                        <Button x:Name="EngineBtnOpenAi" Tag="OpenAiCompatible" Grid.Column="2" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                                        <Button x:Name="EngineBtnOpenAi" Tag="OpenAiCompatible" Grid.Column="3" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
                                             <StackPanel Spacing="1" HorizontalAlignment="Center">
                                                 <TextBlock Text="OpenAI / Local" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
                                                 <TextBlock Text="4o-mini-tts · API" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
-                                        <Button x:Name="EngineBtnWindows" Tag="WindowsSpeech" Grid.Column="3" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
+                                        <Button x:Name="EngineBtnWindows" Tag="WindowsSpeech" Grid.Column="4" HorizontalAlignment="Stretch" CornerRadius="12" Padding="8,9" Click="OnVoiceEngineClicked">
                                             <StackPanel Spacing="1" HorizontalAlignment="Center">
                                                 <TextBlock Text="Windows" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
                                                 <TextBlock Text="System Voices" FontSize="10" Foreground="#9A9AA4" HorizontalAlignment="Center" />
@@ -460,7 +467,7 @@
                             <Border x:Name="ElevenLabsConfigCard" Visibility="Collapsed" Style="{StaticResource StudioCardStyle}" Padding="16">
                                 <StackPanel Spacing="10">
                                     <TextBlock Text="ElevenLabs Studio Configuration" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
-                                    <PasswordBox x:Name="ElevenLabsKeyBox" Header="ElevenLabs API Key (Windows Credential Manager)" PlaceholderText="sk_..." />
+                                    <PasswordBox x:Name="ElevenLabsKeyBox" Header="ElevenLabs API Key (Windows Credential Manager)" PlaceholderText="sk_…" />
                                     <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -491,7 +498,7 @@
                                         <TextBox x:Name="TtsBaseUrlBox" Header="Endpoint Base URL" PlaceholderText="https://api.openai.com/v1 or http://localhost:8880/v1" />
                                         <TextBox x:Name="TtsModelBox" Grid.Column="1" Header="Model ID" PlaceholderText="gpt-4o-mini-tts or tts-1-hd" />
                                     </Grid>
-                                    <TextBox x:Name="VoiceStyleBox" Header="Voice Tone / Style Instructions (for gpt-4o-mini-tts)" PlaceholderText="Speak warmly, naturally, and concisely..." />
+                                    <TextBox x:Name="VoiceStyleBox" Header="Voice Tone / Style Instructions (for gpt-4o-mini-tts)" PlaceholderText="Speak warmly, naturally, and concisely…" />
                                     <PasswordBox x:Name="OpenAiTtsKeyBox" Header="API Key (optional for localhost; falls back to active LLM key)" />
                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                         <Button Content="Save Endpoint &amp; Key" Style="{StaticResource IceGelPillButtonStyle}" Click="OnSaveCloudVoiceClicked" />
@@ -592,7 +599,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBox
                                             x:Name="IntegrationSearchBox"
-                                            PlaceholderText="Search 128+ apps (Gmail, GitHub, Slack, Notion, Figma, Stripe, Zapier...)"
+                                            PlaceholderText="Search 128+ apps (Gmail, GitHub, Slack, Notion, Figma, Stripe, Zapier…)"
                                             TextChanged="OnIntegrationFilterChanged" />
                                         <ComboBox
                                             x:Name="IntegrationCategoryCombo"
@@ -624,7 +631,7 @@
                                             <ColumnDefinition Width="1.5*" />
                                         </Grid.ColumnDefinitions>
                                         <TextBox x:Name="McpNameBox" PlaceholderText="Server name" />
-                                        <TextBox x:Name="McpEndpointBox" Grid.Column="1" PlaceholderText="https://... or npx" />
+                                        <TextBox x:Name="McpEndpointBox" Grid.Column="1" PlaceholderText="https://… or npx" />
                                     </Grid>
                                     <Button Content="Connect Custom MCP Server" Style="{StaticResource IceGelPillButtonStyle}" Click="OnAddMcpClicked" />
                                     <TextBlock x:Name="McpStatusText" Foreground="#93C5FD" FontSize="12" TextWrapping="Wrap" />

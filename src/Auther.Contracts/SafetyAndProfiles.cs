@@ -21,6 +21,7 @@ public enum ProviderKind
 public enum TtsBackend
 {
     KokoroLocalNeural,
+    EdgeNeural,
     ElevenLabs,
     OpenAiCompatible,
     WindowsSpeech
@@ -80,9 +81,27 @@ public static class VoiceCatalog
         new("shimmer", "Shimmer", "Soft, radiant female", "US", "Female", TtsBackend.OpenAiCompatible, "#F472B6", "Hi, I'm Shimmer. Gentle and crystal clear.")
     ];
 
+    /// <summary>Microsoft Edge neural voices via edge-tts — free, fast (~300ms), studio quality.</summary>
+    public static IReadOnlyList<VoiceOption> EdgeVoices { get; } =
+    [
+        new("en-US-AvaNeural", "Ava", "Expressive, caring & friendly", "US", "Female", TtsBackend.EdgeNeural, "#38BDF8", "Hi, I'm Ava. Warm, expressive, and ready to help."),
+        new("en-US-EmmaNeural", "Emma", "Cheerful, clear & conversational", "US", "Female", TtsBackend.EdgeNeural, "#F472B6", "Hey, I'm Emma. Cheerful, clear, and easy to talk to."),
+        new("en-US-JennyNeural", "Jenny", "Friendly, considerate & comfort", "US", "Female", TtsBackend.EdgeNeural, "#FB7185", "Hello, I'm Jenny. Friendly and right here with you."),
+        new("en-US-MichelleNeural", "Michelle", "Pleasant, polished narrator", "US", "Female", TtsBackend.EdgeNeural, "#A78BFA", "Hi, I'm Michelle. Smooth, polished, and always clear."),
+        new("en-US-AriaNeural", "Aria", "Positive, confident storyteller", "US", "Female", TtsBackend.EdgeNeural, "#C084FC", "I'm Aria. Confident, bright, and great with details."),
+        new("en-US-AndrewNeural", "Andrew", "Warm, confident & authentic", "US", "Male", TtsBackend.EdgeNeural, "#34D399", "Hey, I'm Andrew. Warm, confident, and ready to work."),
+        new("en-US-BrianNeural", "Brian", "Approachable, casual & sincere", "US", "Male", TtsBackend.EdgeNeural, "#60A5FA", "Hi, I'm Brian. Casual, sincere, and easygoing."),
+        new("en-US-ChristopherNeural", "Christopher", "Reliable, authoritative narrator", "US", "Male", TtsBackend.EdgeNeural, "#818CF8", "I'm Christopher. Measured, reliable, and clear."),
+        new("en-US-GuyNeural", "Guy", "Lively, energetic storyteller", "US", "Male", TtsBackend.EdgeNeural, "#F59E0B", "Hey! I'm Guy — lively and ready to dive in."),
+        new("en-US-RogerNeural", "Roger", "Lively, upbeat companion", "US", "Male", TtsBackend.EdgeNeural, "#FBBF24", "Hello, I'm Roger. Upbeat and ready when you are."),
+        new("en-GB-SoniaNeural", "Sonia", "Friendly British female", "UK", "Female", TtsBackend.EdgeNeural, "#F9A8D4", "Hello, I'm Sonia. Lovely to meet you."),
+        new("en-GB-RyanNeural", "Ryan", "Friendly British male", "UK", "Male", TtsBackend.EdgeNeural, "#6EE7B7", "Hi, I'm Ryan. Good to see you.")
+    ];
+
     public static IReadOnlyList<VoiceOption> GetForBackend(TtsBackend backend) => backend switch
     {
         TtsBackend.KokoroLocalNeural => KokoroVoices,
+        TtsBackend.EdgeNeural => EdgeVoices,
         TtsBackend.ElevenLabs => ElevenLabsVoices,
         TtsBackend.OpenAiCompatible => OpenAiVoices,
         _ => []
@@ -141,6 +160,7 @@ public sealed record AudioConfig
 {
     public TtsBackend TtsBackend { get; init; } = TtsBackend.KokoroLocalNeural;
     public string KokoroVoiceId { get; init; } = "af_heart";
+    public string EdgeVoiceId { get; init; } = "en-US-AvaNeural";
     public string ElevenLabsVoiceId { get; init; } = "9BWtsMINqrJLrRacOk9x";
     public string ElevenLabsModel { get; init; } = "eleven_flash_v2_5";
     public string LocalVoiceName { get; init; } = "";

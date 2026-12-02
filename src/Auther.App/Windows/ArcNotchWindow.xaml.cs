@@ -147,6 +147,7 @@ public sealed partial class ArcNotchWindow : Window
         var activeId = cfg.TtsBackend switch
         {
             TtsBackend.KokoroLocalNeural => cfg.KokoroVoiceId,
+            TtsBackend.EdgeNeural => cfg.EdgeVoiceId,
             TtsBackend.ElevenLabs => cfg.ElevenLabsVoiceId,
             TtsBackend.OpenAiCompatible => cfg.TtsVoice,
             _ => cfg.LocalVoiceName
@@ -156,6 +157,7 @@ public sealed partial class ArcNotchWindow : Window
         var engineTag = cfg.TtsBackend switch
         {
             TtsBackend.KokoroLocalNeural => "Neural",
+            TtsBackend.EdgeNeural => "Edge",
             TtsBackend.ElevenLabs => "11Labs",
             TtsBackend.OpenAiCompatible => "API",
             _ => "Win"

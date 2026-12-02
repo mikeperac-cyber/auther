@@ -255,6 +255,7 @@ public sealed partial class SettingsWindow : Window
         var backend = cfg.TtsBackend;
 
         StyleEngineButton(EngineBtnKokoro, backend == TtsBackend.KokoroLocalNeural);
+        StyleEngineButton(EngineBtnEdge, backend == TtsBackend.EdgeNeural);
         StyleEngineButton(EngineBtnElevenLabs, backend == TtsBackend.ElevenLabs);
         StyleEngineButton(EngineBtnOpenAi, backend == TtsBackend.OpenAiCompatible);
         StyleEngineButton(EngineBtnWindows, backend == TtsBackend.WindowsSpeech);
@@ -270,6 +271,7 @@ public sealed partial class SettingsWindow : Window
         var activeId = backend switch
         {
             TtsBackend.KokoroLocalNeural => cfg.KokoroVoiceId,
+            TtsBackend.EdgeNeural => cfg.EdgeVoiceId,
             TtsBackend.ElevenLabs => cfg.ElevenLabsVoiceId,
             TtsBackend.OpenAiCompatible => cfg.TtsVoice,
             _ => ""
@@ -370,6 +372,7 @@ public sealed partial class SettingsWindow : Window
                 VerticalAlignment = VerticalAlignment.Center
             };
             ToolTipService.SetToolTip(previewBtn, $"Select & preview {opt.DisplayName}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(previewBtn, $"Select and preview {opt.DisplayName}");
             previewBtn.Click += async (_, _) =>
             {
                 try
@@ -405,6 +408,7 @@ public sealed partial class SettingsWindow : Window
         var updated = opt.Backend switch
         {
             TtsBackend.KokoroLocalNeural => cfg with { TtsBackend = TtsBackend.KokoroLocalNeural, KokoroVoiceId = opt.Id },
+            TtsBackend.EdgeNeural => cfg with { TtsBackend = TtsBackend.EdgeNeural, EdgeVoiceId = opt.Id },
             TtsBackend.ElevenLabs => cfg with { TtsBackend = TtsBackend.ElevenLabs, ElevenLabsVoiceId = opt.Id },
             TtsBackend.OpenAiCompatible => cfg with { TtsBackend = TtsBackend.OpenAiCompatible, TtsVoice = opt.Id },
             _ => cfg
@@ -742,6 +746,7 @@ public sealed partial class SettingsWindow : Window
             var activeId = cfg.TtsBackend switch
             {
                 TtsBackend.KokoroLocalNeural => cfg.KokoroVoiceId,
+                TtsBackend.EdgeNeural => cfg.EdgeVoiceId,
                 TtsBackend.ElevenLabs => cfg.ElevenLabsVoiceId,
                 TtsBackend.OpenAiCompatible => cfg.TtsVoice,
                 _ => cfg.LocalVoiceName
