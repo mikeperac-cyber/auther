@@ -14,7 +14,7 @@ Auther is a **WinUI 3 / .NET 10** Windows desktop agent ("screen-aware companion
 | `src/Auther.Drawing3D` | DaVinci 3D explainer scene + D3D/HLSL renderer |
 | `src/Auther.BrowserHost` | Chrome native-messaging host for the bridge |
 | `src/Auther.App` | WinUI 3 shell — notch, settings, overlay/cursor/notepad windows, tray |
-| `tests/Auther.Tests` | xUnit suite (94 tests) — mostly pure logic; a few tests exercise live WinRT OCR, WASAPI and Whisper |
+| `tests/Auther.Tests` | xUnit suite (104 tests) — mostly pure logic; a few tests exercise live WinRT OCR, WASAPI and Whisper |
 
 ## Build & test
 

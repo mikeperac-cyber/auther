@@ -182,7 +182,8 @@ No code changes. This makes later diffs reviewable.
 
 ## Results (2026-12-06)
 
-- `dotnet test tests/Auther.Tests/Auther.Tests.csproj`: 94/94 passed.
+- `dotnet test tests/Auther.Tests/Auther.Tests.csproj`: 104/104 passed after the final-review fix pass.
 - VS MSBuild `src/Auther.App/Auther.App.csproj -p:Platform=x64`: succeeded, no compiler warnings.
 - Found and fixed beyond the plan: streamed tool-call names were doubled on OpenAI-compatible providers (`82638db`); "open ink note" launched an app instead of the note (`9123738`).
 - **Pending, by hand on Windows:** the Task 2, Task 3 and Task 6 manual checks (note survives Pop/Save/"notepad", elevated-window typing failure, 4,000-character note, mixed-DPI drawing, Calculator clicks across monitors, TutorOnly/declined approval) and the before/after timing runs. None were run in this session.
+- Final review fixes: "note …" and teach turns append instead of replacing the note (`4b13c15`); shortcut targets limited to http(s) without control characters (`ba5216f`); tool results tagged as untrusted data (`4e3dce6`); coordinate actions use the display from turn start (`048cfad`); mixed-DPI overlay placement (`6f459de`); browser-bridge test receives bounded (`3dac064`).

@@ -64,7 +64,7 @@ Most desktop AI tools are cloud-only, paywalled, or bolted onto a browser tab. A
 | `src/Auther.Drawing` / `Auther.Drawing3D` | Ink overlay + HLSL 3D explainer |
 | `src/Auther.BrowserHost` | Chrome native-messaging host |
 | `browser-extension/` | MV3 Chrome extension (task tabs, snapshots, proof screenshots) |
-| `tests/Auther.Tests` | Unit + live OCR test suite (94 tests) |
+| `tests/Auther.Tests` | Unit + live OCR test suite (104 tests) |
 | `scripts/install-auther.ps1` | One-command build → test → install → launch |
 
 ## Build, Test & Run (manual)
