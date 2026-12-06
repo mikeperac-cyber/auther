@@ -430,6 +430,55 @@ public sealed class ReviewFixesTests
         }
     }
 
+    [Fact]
+    public async Task Notepad_MissingTitle_PassesEmptyTitleToHandler()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-notepad-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), new FakeUia(), new FakeInput(), new FakeOverlay(),
+                studio, new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db);
+            string? seenTitle = null;
+            SetNotepadHandler(tools, (_, title, _, _) => { seenTitle = title; return Task.CompletedTask; });
+
+            var result = await tools.ExecuteAsync(new ToolCallRequest(
+                "n1", CanonicalTools.ManageNotepad, """{"action":"append","markdown_content":"x"}"""),
+                SafetyMode.VoiceAuto, preApproved: true);
+
+            Assert.True(result.Success);
+            Assert.Equal(string.Empty, seenTitle);
+            Assert.Contains("Ink Note", result.Output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("notepad")]
+    [InlineData("pop out a notepad")]
+    [InlineData("open ink note")]
+    public void InstantNotepad_WithoutBody_OpensWithoutContent(string prompt)
+    {
+        Assert.True(OneBrainSession.TryMatchInstantCommand(prompt, out var call, out _));
+        using var args = JsonDocument.Parse(call.ArgumentsJson);
+        Assert.Equal("open", args.RootElement.GetProperty("action").GetString());
+        Assert.Equal(string.Empty, args.RootElement.GetProperty("markdown_content").GetString());
+    }
+
+    [Fact]
+    public void InstantNotepad_WithBody_StillWritesBody()
+    {
+        Assert.True(OneBrainSession.TryMatchInstantCommand("note buy milk", out var call, out _));
+        using var args = JsonDocument.Parse(call.ArgumentsJson);
+        Assert.Equal("buy milk", args.RootElement.GetProperty("markdown_content").GetString());
+    }
+
     private static Task<ToolExecutionResult> RunNotepadAsync(
         DesktopToolExecutor tools, string action, string title, string markdown, bool append = false) =>
         tools.ExecuteAsync(new ToolCallRequest(

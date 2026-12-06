@@ -754,7 +754,7 @@ public sealed class OneBrainSession
             """));
     }
 
-    private static bool TryMatchInstantCommand(string prompt, out ToolCallRequest call, out string summary)
+    internal static bool TryMatchInstantCommand(string prompt, out ToolCallRequest call, out string summary)
     {
         var trimmed = prompt.Trim();
         var lower = trimmed.ToLowerInvariant();
@@ -775,7 +775,7 @@ public sealed class OneBrainSession
             return true;
         }
 
-        if (lower.StartsWith("open ") && trimmed.Length > 5)
+        if (lower.StartsWith("open ") && trimmed.Length > 5 && !lower.Contains("ink note"))
         {
             var app = trimmed[5..].Trim();
             var args = JsonSerializer.Serialize(new { app_name = app });
@@ -798,7 +798,7 @@ public sealed class OneBrainSession
             var body = lower.StartsWith("write note ") ? trimmed[11..].Trim()
                 : lower.StartsWith("note ") ? trimmed[5..].Trim()
                 : lower.StartsWith("notepad ") ? trimmed[8..].Trim()
-                : "Auther Ink Note\n\n- Ready for live notes, checklists, and AI summaries.\n- Click any pastel paper swatch above to change paper stock.";
+                : string.Empty; // empty body keeps whatever the note already holds
             var args = JsonSerializer.Serialize(new { action = "open", title = "Auther Ink Note", markdown_content = body, append = false });
             call = new ToolCallRequest(id, CanonicalTools.ManageNotepad, args);
             summary = "Popped out the Ink Notepad and wrote your note.";

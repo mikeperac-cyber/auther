@@ -475,7 +475,9 @@ public sealed class DesktopToolExecutor
     {
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var action = doc.RootElement.TryGetProperty("action", out var a) ? a.GetString() ?? "open" : "open";
-        var title = doc.RootElement.TryGetProperty("title", out var t) ? t.GetString() ?? "Ink Note" : "Ink Note";
+        // Empty title = keep the note's current title.
+        var title = doc.RootElement.TryGetProperty("title", out var t) ? t.GetString() ?? string.Empty : string.Empty;
+        var noteName = string.IsNullOrWhiteSpace(title) ? "Ink Note" : title;
         var md = doc.RootElement.TryGetProperty("markdown_content", out var m) ? m.GetString() ?? string.Empty : string.Empty;
         var append = (doc.RootElement.TryGetProperty("append", out var ap) && ap.ValueKind == JsonValueKind.True)
             || action.Equals("append", StringComparison.OrdinalIgnoreCase);
@@ -487,12 +489,12 @@ public sealed class DesktopToolExecutor
         try
         {
             await handler(action, title, md, append);
-            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Ink Note '{title}' ({action}).");
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Ink Note '{noteName}' ({action}).");
         }
         catch (Exception ex)
         {
             return new ToolExecutionResult(req.CallId, req.ToolName, false,
-                $"Ink Note '{title}' ({action}) failed: {ex.Message}");
+                $"Ink Note '{noteName}' ({action}) failed: {ex.Message}");
         }
     }
 

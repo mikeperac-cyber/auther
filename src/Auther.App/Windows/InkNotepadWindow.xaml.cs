@@ -67,7 +67,7 @@ public sealed partial class InkNotepadWindow : Window
     {
         if (_isClosed) throw new ObjectDisposedException(nameof(InkNotepadWindow));
 
-        NoteTitleText.Text = string.IsNullOrWhiteSpace(title) ? "Auther Ink Note" : title;
+        if (!string.IsNullOrWhiteSpace(title)) NoteTitleText.Text = title;
         if (append)
         {
             if (!string.IsNullOrEmpty(markdown))
