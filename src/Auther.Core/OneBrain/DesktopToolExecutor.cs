@@ -709,6 +709,11 @@ public sealed class DesktopToolExecutor
         var target = doc.RootElement.TryGetProperty("target", out var t) ? t.GetString() ?? string.Empty : string.Empty;
         if (string.IsNullOrWhiteSpace(target))
             return new ToolExecutionResult(req.CallId, req.ToolName, false, "create_windows_shortcut requires a non-empty 'target'.");
+        // Control characters would inject extra .url keys (e.g. a UNC IconFile that leaks NTLM); only web links are allowed.
+        if (target.Any(char.IsControl) || !Uri.TryCreate(target, UriKind.Absolute, out var targetUri) ||
+            (targetUri.Scheme != Uri.UriSchemeHttp && targetUri.Scheme != Uri.UriSchemeHttps))
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                "create_windows_shortcut only accepts an http(s) URL target without control characters. Nothing was written.");
         var location = doc.RootElement.TryGetProperty("location", out var loc) ? loc.GetString() ?? "desktop" : "desktop";
         var dir = location.Equals("start_menu", StringComparison.OrdinalIgnoreCase)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs")

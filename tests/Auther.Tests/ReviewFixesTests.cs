@@ -303,6 +303,21 @@ public sealed class ReviewFixesTests
         Assert.Empty(fixture.Overlay.ClickFlashes);
     }
 
+    [Theory]
+    [InlineData("https://example.com\r\nIconFile=\\\\host\\share\\x.ico")]
+    [InlineData("file:///C:/Windows/System32/cmd.exe")]
+    [InlineData("javascript:alert(1)")]
+    public async Task Shortcut_RejectsInjectedOrNonWebTargetsWithoutWriting(string target)
+    {
+        using var fixture = new ClickFixture();
+        var name = $"AutherTest-{Guid.NewGuid():N}";
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var result = await RunToolAsync(fixture.Tools, CanonicalTools.CreateWindowsShortcut,
+            JsonSerializer.Serialize(new { name, target }));
+        Assert.False(result.Success);
+        Assert.False(File.Exists(Path.Combine(desktop, $"{name}.url")));
+    }
+
     private static Task<ToolExecutionResult> RunToolAsync(DesktopToolExecutor tools, string tool, string argumentsJson) =>
         tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N"), tool, argumentsJson),
             SafetyMode.VoiceAuto, preApproved: true);
