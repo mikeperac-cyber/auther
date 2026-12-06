@@ -25,3 +25,5 @@ obj/
 
 # Playwright MCP scratch
 .playwright-mcp/
+
+TestResults/

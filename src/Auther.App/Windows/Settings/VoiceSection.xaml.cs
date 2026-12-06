@@ -40,7 +40,13 @@ public sealed partial class VoiceSection : UserControl
             : Math.Max(0, items.FindIndex(x => x.Equals(cfg.LocalVoiceName, StringComparison.OrdinalIgnoreCase)));
         LocalVoiceCombo.SelectedIndex = winIdx;
 
-        SpeechRateSlider.Value = Math.Clamp(Math.Round(cfg.SpeechRate * 100.0), 75, 145);
+        SpeechRateSlider.Value = Math.Clamp(Math.Round(cfg.SpeechRate * 100.0), 75, 150);
+        var speakers = new List<string> { "Windows default" };
+        for (var i = 0; i < NAudio.Wave.WaveOut.DeviceCount; i++)
+            speakers.Add(NAudio.Wave.WaveOut.GetCapabilities(i).ProductName);
+        OutputDeviceCombo.ItemsSource = speakers;
+        OutputDeviceCombo.SelectedIndex = cfg.OutputDeviceIndex + 1 < speakers.Count ? Math.Max(0, cfg.OutputDeviceIndex + 1) : 0;
+        CaptionsToggle.IsOn = _app.Preferences?.CaptionsEnabled == true;
         SpeechRateLabel.Text = $"Speaking Speed: {cfg.SpeechRate:0.00}x";
         FoleyToggle.IsOn = cfg.DrawingFoleyEnabled;
 
@@ -327,6 +333,25 @@ public sealed partial class VoiceSection : UserControl
             await _app.Audio.SpeakAsync(sample, cfg, _app.GetActiveTtsApiKey(cfg));
         }
         catch { }
+    }
+
+    private void OnSpeedPresetClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && double.TryParse(tag, out var v)) SpeechRateSlider.Value = v;
+    }
+
+    private void OnOutputDeviceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initDone && OutputDeviceCombo.SelectedIndex >= 0)
+            _app.SaveAudioConfig(_app.OneBrain.AudioConfig with { OutputDeviceIndex = OutputDeviceCombo.SelectedIndex - 1 });
+    }
+
+    private void OnTestSoundClicked(object sender, RoutedEventArgs e) => _app.Audio.PlayChime("suggestion");
+
+    private void OnCaptionsToggled(object sender, RoutedEventArgs e)
+    {
+        if (_initDone && _app.Preferences is { } prefs)
+            _app.SavePreferences(prefs with { CaptionsEnabled = CaptionsToggle.IsOn });
     }
 
     private void OnFoleyToggled(object sender, RoutedEventArgs e)

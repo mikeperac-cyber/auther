@@ -173,6 +173,8 @@ public sealed record AudioConfig
     public string SttModel { get; init; } = "whisper-1";
     public bool PreferLocalWhisperStt { get; init; } = true;
     public int MicDeviceIndex { get; init; } = 0;
+    /// <summary>WaveOut device for speech and chimes; -1 is the Windows default output.</summary>
+    public int OutputDeviceIndex { get; init; } = -1;
     public string Language { get; init; } = "en";
     public bool DrawingFoleyEnabled { get; init; } = true;
     public bool AutoCleanupDictation { get; init; } = true;

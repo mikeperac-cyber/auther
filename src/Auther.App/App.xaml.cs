@@ -110,6 +110,7 @@ public sealed partial class App : Application
         Preferences = Database.LoadAppPreferences();
         OneBrain.AudioConfig = Database.LoadAudioConfig();
         Audio.InputDeviceIndex = OneBrain.AudioConfig.MicDeviceIndex;
+        Audio.OutputDeviceIndex = OneBrain.AudioConfig.OutputDeviceIndex;
         Foley.Enabled = OneBrain.AudioConfig.DrawingFoleyEnabled;
     }
 
@@ -117,6 +118,7 @@ public sealed partial class App : Application
     {
         OneBrain.AudioConfig = config;
         Audio.InputDeviceIndex = config.MicDeviceIndex;
+        Audio.OutputDeviceIndex = config.OutputDeviceIndex;
         Foley.Enabled = config.DrawingFoleyEnabled;
         Database.SaveAudioConfig(config);
     }

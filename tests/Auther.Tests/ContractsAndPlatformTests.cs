@@ -14,6 +14,10 @@ public sealed class ContractsAndPlatformTests
             new DisplayInfo(device, 0, 0, 1920, 1080, 1.0, true), T0);
 
     [Fact]
+    public void AudioConfig_OldJson_UsesDefaultOutputDevice()
+        => Assert.Equal(-1, System.Text.Json.JsonSerializer.Deserialize<AudioConfig>("{\"SpeechRate\":1.0}")!.OutputDeviceIndex);
+
+    [Fact]
     public void OcrCache_SameDisplayWithinTtl_IsUsable() =>
         Assert.True(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(2999), "a"));
 

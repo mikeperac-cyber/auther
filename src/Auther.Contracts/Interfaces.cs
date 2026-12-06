@@ -64,6 +64,8 @@ public interface IAudioService : IDisposable
     string VoiceEngineStatus { get; }
     bool IsLocalNeuralReady { get; }
     int InputDeviceIndex { get; set; }
+    /// <summary>WaveOut output device (-1 = Windows default).</summary>
+    int OutputDeviceIndex { get; set; }
     Task WarmupLocalNeuralAsync(CancellationToken ct = default);
     Task<byte[]> CaptureSpeechWavAsync(AudioConfig config, CancellationToken ct = default);
     void StartRecording();

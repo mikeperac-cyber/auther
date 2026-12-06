@@ -54,6 +54,9 @@ public sealed class WasapiAudioService : IAudioService
     public string VoiceEngineStatus => _voiceEngineStatus;
     public bool IsLocalNeuralReady => _isLocalNeuralReady;
     public int InputDeviceIndex { get; set; } = 0;
+    public int OutputDeviceIndex { get; set; } = -1;
+    // A device that was unplugged since it was chosen falls back to the Windows default.
+    private int OutputDevice => OutputDeviceIndex >= 0 && OutputDeviceIndex < WaveOut.DeviceCount ? OutputDeviceIndex : -1;
 
     public WasapiAudioService()
     {
@@ -810,7 +813,7 @@ public sealed class WasapiAudioService : IAudioService
                 ? new WaveFileReader(ms)
                 : new RawSourceWaveStream(ms, new WaveFormat(defaultRawSampleRate, 16, 1));
 
-        using var output = new WaveOutEvent { DesiredLatency = 65 };
+        using var output = new WaveOutEvent { DesiredLatency = 65, DeviceNumber = OutputDevice };
         lock (_ttsLock)
         {
             try { _activeTtsOut?.Stop(); } catch { }
@@ -863,7 +866,7 @@ public sealed class WasapiAudioService : IAudioService
             {
                 using var msStream = new MemoryStream(wav);
                 using var reader = new WaveFileReader(msStream);
-                using var output = new WaveOutEvent();
+                using var output = new WaveOutEvent { DeviceNumber = OutputDevice };
                 output.Init(reader);
                 output.Play();
                 Thread.Sleep(EstimateDurationMs(wav) + 35);

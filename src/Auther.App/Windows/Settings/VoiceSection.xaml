@@ -137,10 +137,33 @@
                 <StackPanel Spacing="4">
                     <Grid>
                         <TextBlock x:Name="SpeechRateLabel" Text="Speaking Speed: 1.04x" FontSize="13" FontWeight="SemiBold" Foreground="#F5F5F7" />
-                        <TextBlock Text="0.75x – 1.45x" FontSize="11.5" Foreground="#8E8E93" HorizontalAlignment="Right" />
+                        <TextBlock Text="0.75x – 1.50x" FontSize="11.5" Foreground="#8E8E93" HorizontalAlignment="Right" />
                     </Grid>
-                    <Slider x:Name="SpeechRateSlider" Minimum="75" Maximum="145" Value="104" HorizontalAlignment="Stretch" ValueChanged="OnSpeechRateChanged" />
+                    <Slider x:Name="SpeechRateSlider" Minimum="75" Maximum="150" Value="104" HorizontalAlignment="Stretch" ValueChanged="OnSpeechRateChanged" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button Content="0.75×" Tag="75" Click="OnSpeedPresetClicked" Style="{StaticResource GelPillButtonStyle}" />
+                        <Button Content="1×" Tag="100" Click="OnSpeedPresetClicked" Style="{StaticResource GelPillButtonStyle}" />
+                        <Button Content="1.25×" Tag="125" Click="OnSpeedPresetClicked" Style="{StaticResource GelPillButtonStyle}" />
+                        <Button Content="1.5×" Tag="150" Click="OnSpeedPresetClicked" Style="{StaticResource GelPillButtonStyle}" />
+                    </StackPanel>
                 </StackPanel>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="OutputDeviceCombo" Header="Speaker" HorizontalAlignment="Stretch" SelectionChanged="OnOutputDeviceChanged" />
+                    <Button Grid.Column="1" Content="Play a test sound" VerticalAlignment="Bottom" Style="{StaticResource IceGelPillButtonStyle}" Click="OnTestSoundClicked" />
+                </Grid>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Captions while Auther talks" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7" />
+                        <TextBlock Text="Shows what Auther says at the bottom of the screen, word by word." FontSize="12" Foreground="#8E8E93" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="CaptionsToggle" Toggled="OnCaptionsToggled" HorizontalAlignment="Right" OnContent="" OffContent="" />
+                </Grid>
                 <Border Height="1" Background="#2B2B30" />
                 <Grid>
                     <StackPanel Spacing="2">

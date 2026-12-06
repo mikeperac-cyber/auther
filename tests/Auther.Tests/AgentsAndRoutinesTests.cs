@@ -418,6 +418,7 @@ public sealed class AgentsAndRoutinesTests
         public string VoiceEngineStatus => "Ready";
         public bool IsLocalNeuralReady => true;
         public int InputDeviceIndex { get; set; }
+        public int OutputDeviceIndex { get; set; } = -1;
         public Task WarmupLocalNeuralAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task<byte[]> CaptureSpeechWavAsync(AudioConfig c, CancellationToken ct = default) => Task.FromResult(Array.Empty<byte>());
         public void StartRecording() { }
