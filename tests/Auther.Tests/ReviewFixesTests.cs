@@ -1064,7 +1064,8 @@ public sealed class ReviewFixesTests
         var execTask = server.ExecuteAsync("tabs", "{}");
 
         var buf = new byte[64 * 1024];
-        var res = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)); // fail, never hang the suite
+        var res = await ws.ReceiveAsync(buf, receiveTimeout.Token);
         Assert.Equal(WebSocketMessageType.Text, res.MessageType);
         var requestJson = Encoding.UTF8.GetString(buf, 0, res.Count);
         using var reqDoc = JsonDocument.Parse(requestJson);
@@ -1099,7 +1100,8 @@ public sealed class ReviewFixesTests
         var execTask = server.ExecuteAsync("tabs", "{}");
         // Drain the request so the pending entry exists.
         var buf = new byte[64 * 1024];
-        await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)); // fail, never hang the suite
+        await ws.ReceiveAsync(buf, receiveTimeout.Token);
 
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
         var result = await execTask.WaitAsync(TimeSpan.FromSeconds(10));
