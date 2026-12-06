@@ -298,12 +298,13 @@ public sealed class OneBrainSession
         // write structured notes while it narrates and annotates the screen — no reliance on
         // the model remembering to call manage_notepad first.
         var teachMode = PromptIsTeachRequest(lower);
+        var lessonTopic = userPrompt.Trim().TrimEnd('.', '?', '!');
+        var shortTopic = lessonTopic.Length > 48 ? lessonTopic[..48] + "…" : lessonTopic;
+        var lessonNoteWritten = false;
         if (teachMode)
         {
             try
             {
-                var topic = userPrompt.Trim().TrimEnd('.', '?', '!');
-                var shortTopic = topic.Length > 48 ? topic[..48] + "…" : topic;
                 var openArgs = JsonSerializer.Serialize(new
                 {
                     action = "open",
@@ -559,6 +560,8 @@ public sealed class OneBrainSession
                 var result = await _tools.ExecuteAsync(call, SafetyMode, ct: ct);
                 Trace($"tool {call.ToolName}: {(result.Success ? "ok" : "fail")} {toolSw.ElapsedMilliseconds}ms pending={result.PendingApproval}");
                 ToolExecuted?.Invoke(this, result);
+                if (result.Success && call.ToolName.Equals(CanonicalTools.ManageNotepad, StringComparison.OrdinalIgnoreCase))
+                    lessonNoteWritten = true;
                 toolObservations.AppendLine($"[Tool {call.ToolName} ({(result.Success ? "OK" : "ERR")})]: {result.Output}");
                 if (result.PendingApproval) pausedForApproval = true;
             }
@@ -569,6 +572,26 @@ public sealed class OneBrainSession
         }
 
         var fullReply = combinedReply.ToString().Trim();
+
+        // Teach mode opened an outline; if the model never wrote the lesson itself, fill the note with the reply.
+        if (teachMode && !lessonNoteWritten && fullReply.Length > 0)
+        {
+            try
+            {
+                var lessonArgs = JsonSerializer.Serialize(new
+                {
+                    action = "open",
+                    title = $"Lesson: {shortTopic}",
+                    markdown_content = BuildLessonNote(shortTopic, fullReply),
+                    append = false
+                });
+                var lessonRes = await _tools.ExecuteAsync(
+                    new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, lessonArgs),
+                    SafetyMode, ct: ct);
+                ToolExecuted?.Invoke(this, lessonRes);
+            }
+            catch { }
+        }
         if (speakReply && VoiceOutputEnabled && !streamedAnySpeech && !string.IsNullOrWhiteSpace(fullReply))
             await SpeakNaturallyAsync(fullReply, profile, ct);
 
@@ -628,6 +651,8 @@ public sealed class OneBrainSession
         ];
         return visualCues.Any(c => lowerPrompt.Contains(c, StringComparison.Ordinal));
     }
+
+    internal static string BuildLessonNote(string shortTopic, string reply) => $"# {shortTopic}\n\n{reply.Trim()}";
 
     internal static bool PromptIsTeachRequest(string lower)
     {
