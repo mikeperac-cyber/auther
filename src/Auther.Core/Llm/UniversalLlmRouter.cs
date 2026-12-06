@@ -526,7 +526,7 @@ public sealed class UniversalLlmRouter : IDisposable
                     foreach (var td in toolDeltas)
                     {
                         if (!nativeToolAccumulators.TryGetValue(td.Index, out var acc))
-                            acc = (td.Id ?? Guid.NewGuid().ToString("N")[..8], td.Name ?? string.Empty, new StringBuilder());
+                            acc = (td.Id ?? Guid.NewGuid().ToString("N")[..8], string.Empty, new StringBuilder()); // name is appended below
                         if (!string.IsNullOrEmpty(td.Id)) acc.Id = td.Id;
                         if (!string.IsNullOrEmpty(td.Name)) acc.Name += td.Name;
                         if (!string.IsNullOrEmpty(td.ArgsChunk)) acc.Args.Append(td.ArgsChunk);
