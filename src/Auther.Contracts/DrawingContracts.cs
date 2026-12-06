@@ -83,9 +83,13 @@ public readonly record struct ScreenScrollDelta(
     double DeltaY,
     DateTimeOffset Timestamp);
 
+/// <summary>A left-button release anywhere on the desktop, in physical virtual-screen pixels.</summary>
+public readonly record struct ScreenClick(int X, int Y, DateTimeOffset At);
+
 public interface IScreenScrollFollower : IDisposable
 {
     event EventHandler<ScreenScrollDelta>? Scrolled;
+    event EventHandler<ScreenClick>? Clicked;
     void Start();
     void Stop();
 }

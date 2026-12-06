@@ -12,11 +12,13 @@ public sealed class WindowsScrollFollower : IScreenScrollFollower
     private const int WH_MOUSE_LL = 14;
     private const int WM_MOUSEWHEEL = 0x020A;
     private const int WM_MOUSEHWHEEL = 0x020E;
+    private const int WM_LBUTTONUP = 0x0202;
 
     private nint _hookId;
     private LowLevelMouseProc? _proc;
 
     public event EventHandler<ScreenScrollDelta>? Scrolled;
+    public event EventHandler<ScreenClick>? Clicked;
 
     public void Start()
     {
@@ -42,7 +44,12 @@ public sealed class WindowsScrollFollower : IScreenScrollFollower
         if (nCode >= 0)
         {
             var msg = wParam.ToInt32();
-            if (msg is WM_MOUSEWHEEL or WM_MOUSEHWHEEL)
+            if (msg == WM_LBUTTONUP && Clicked is { } clicked)
+            {
+                var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                clicked(this, new ScreenClick(info.pt.X, info.pt.Y, DateTimeOffset.UtcNow));
+            }
+            else if (msg is WM_MOUSEWHEEL or WM_MOUSEHWHEEL)
             {
                 var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
                 var wheelDelta = (short)((info.mouseData >> 16) & 0xFFFF);

@@ -148,14 +148,14 @@ public sealed class AgentsAndRoutinesTests
         }
     }
 
-    private static string SseText(string text) =>
+    internal static string SseText(string text) =>
         $"data: {System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } })}\n\ndata: [DONE]\n\n";
 
-    private static string SseToolCall(string name, string argsJson) =>
+    internal static string SseToolCall(string name, string argsJson) =>
         $"data: {System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[] { new { index = 0, id = "call_1", type = "function", function = new { name, arguments = argsJson } } } } } } })}\n\ndata: [DONE]\n\n";
 
     /// <summary>Replays one scripted SSE body per chat request.</summary>
-    private sealed class ScriptedSseHandler(params string[] bodies) : HttpMessageHandler
+    internal sealed class ScriptedSseHandler(params string[] bodies) : HttpMessageHandler
     {
         private int _next;
         public List<string> RequestBodies { get; } = [];
@@ -340,7 +340,7 @@ public sealed class AgentsAndRoutinesTests
             Task.FromResult<NormalizedRect?>(Snap.Lines[0].Bounds);
     }
 
-    private sealed class InMemorySecretStore : ISecretStore
+    internal sealed class InMemorySecretStore : ISecretStore
     {
         private readonly Dictionary<string, string> _map = new();
         public void SaveSecret(string k, string v) => _map[k] = v;
@@ -348,7 +348,7 @@ public sealed class AgentsAndRoutinesTests
         public void DeleteSecret(string k) => _map.Remove(k);
     }
 
-    private sealed class FakeCaptureService : IScreenCaptureService
+    internal sealed class FakeCaptureService : IScreenCaptureService
     {
         private static readonly DisplayInfo Primary = new("PRIMARY", 0, 0, 1920, 1080, 1.0, true);
         public DisplayInfo GetPrimaryDisplay() => Primary;
@@ -358,14 +358,14 @@ public sealed class AgentsAndRoutinesTests
             Task.FromResult(("", 1280, 720, Primary));
     }
 
-    private sealed class FakeUiaService : IUiaService
+    internal sealed class FakeUiaService : IUiaService
     {
         public ForegroundSignature GetForegroundSignature() => new(nint.Zero, "Test", "test", "btn");
         public IReadOnlyList<UiaElementInfo> GetInteractiveControls(DisplayInfo d, int max = 40) => [];
         public string? ReadFocusedTextValue() => null;
     }
 
-    private sealed class FakeInputService : IInputService
+    internal sealed class FakeInputService : IInputService
     {
         public int ClickCount { get; private set; }
         public List<DisplayInfo> ClickDisplays { get; } = [];
@@ -379,9 +379,10 @@ public sealed class AgentsAndRoutinesTests
         public bool SwitchWindow(string m, string? t = null) => true;
     }
 
-    private sealed class FakeOverlay : IOverlayCanvas
+    internal sealed class FakeOverlay : IOverlayCanvas
     {
-        public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) { }
+        public List<DrawElement> Shown { get; } = [];
+        public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) => Shown.AddRange(e);
         public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) { }
         public void Clear() { }
         public void FlashClickTarget(NormalizedPoint p, string b = "left", DisplayInfo? d = null) { }
@@ -390,7 +391,7 @@ public sealed class AgentsAndRoutinesTests
         public void Dispose() { }
     }
 
-    private sealed class FakeMcp : IMcpClientManager
+    internal sealed class FakeMcp : IMcpClientManager
     {
         public Task<IReadOnlyList<McpToolDescriptor>> RefreshToolsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<McpToolDescriptor>>([]);
         public IReadOnlyList<McpToolDescriptor> GetCachedTools() => [];
@@ -400,14 +401,14 @@ public sealed class AgentsAndRoutinesTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FakeBrowser : IBrowserBridge
+    internal sealed class FakeBrowser : IBrowserBridge
     {
         public bool IsExtensionConnected => false;
         public Task<string> ExecuteAsync(string op, string payload, CancellationToken ct = default) => Task.FromResult("{}");
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FakeAudio : IAudioService
+    internal sealed class FakeAudio : IAudioService
     {
         public event EventHandler<float>? MicLevelChanged { add { } remove { } }
         public event EventHandler<bool>? SpeakingStateChanged { add { } remove { } }

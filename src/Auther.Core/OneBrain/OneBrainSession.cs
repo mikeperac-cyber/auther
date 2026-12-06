@@ -47,6 +47,9 @@ public sealed class OneBrainSession
     public Action<string>? TraceSink { get; set; }
     public string? ActiveGuideGoal { get; private set; }
     public GuideStep? ActiveGuideStep { get; private set; }
+    /// <summary>Display the active guide target is on; clicks elsewhere never advance the guide.</summary>
+    public DisplayInfo? ActiveGuideDisplay { get; private set; }
+    private DateTimeOffset _lastGuideClickAt = DateTimeOffset.MinValue;
 
     public event EventHandler<string>? AssistantTextDelta;
     public event EventHandler<ToolExecutionResult>? ToolExecuted;
@@ -116,12 +119,18 @@ public sealed class OneBrainSession
             ActiveGuideStep = e.Step;
             PhaseChanged?.Invoke(this, NotchActivityPhase.Guiding);
         };
+        _tools.GuideTargetShown += (_, e) =>
+        {
+            ActiveGuideStep = e.Step;
+            ActiveGuideDisplay = e.Display;
+        };
         _tools.GuideStepReported += (_, report) =>
         {
             if (report.Status == GuideStepStatus.GoalComplete)
             {
                 ActiveGuideGoal = null;
                 ActiveGuideStep = null;
+                ActiveGuideDisplay = null;
             }
             else if (report.NextStep is not null)
             {
@@ -224,6 +233,25 @@ public sealed class OneBrainSession
 
         PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
         return digest;
+    }
+
+    /// <summary>
+    /// Called for every desktop left-click. When a guide is active, no turn is running and the click hit the
+    /// highlighted target, runs one guide turn so the model re-looks and reports the step. Returns true if it did.
+    /// </summary>
+    public Task<bool> OnUserClickAsync(ProviderProfile profile, ScreenClick click, CancellationToken ct = default)
+    {
+        if (ActiveGuideStep is not { Target: { } target } step || ActiveGuideDisplay is not { } display) return Task.FromResult(false);
+        if (IsTurnActive || click.At - _lastGuideClickAt < TimeSpan.FromMilliseconds(400)) return Task.FromResult(false);
+        if (!GuideClickMatcher.IsHit(click, target, display)) return Task.FromResult(false);
+        _lastGuideClickAt = click.At;
+        return RunGuideTurnAsync();
+
+        async Task<bool> RunGuideTurnAsync()
+        {
+            await AskAsync(profile, $"[guide] The user clicked the target for: {step.Instruction}. Look at the screen and call report_guide_step.", ct: ct);
+            return true;
+        }
     }
 
     public async Task<string> AskAsync(

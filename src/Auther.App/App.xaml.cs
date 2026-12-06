@@ -298,6 +298,12 @@ public sealed partial class App : Application
             Audio.PlayChime("pin");
             CompanionCursor?.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(pin.Target, pin.Label, pin.HoldMs, pin.Display));
         };
+        // Guide click-to-advance: leave the low-level hook at once, then check the click on the UI thread.
+        ScrollFollower.Clicked += (_, click) =>
+        {
+            if (OneBrain.ActiveGuideStep is null) return;
+            _notchWindow?.DispatcherQueue.TryEnqueue(() => _ = OneBrain.OnUserClickAsync(ActiveProfile, click));
+        };
 
         // Per-turn diagnostics: context timing, per-round stream latency, tool execution.
         OneBrain.TraceSink = msg => LogTraceLine(msg);

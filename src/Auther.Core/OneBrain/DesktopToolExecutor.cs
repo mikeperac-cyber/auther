@@ -35,6 +35,8 @@ public sealed class DesktopToolExecutor
     public event EventHandler<(NormalizedPoint Target, string Label, DisplayInfo Display)>? CursorActionRequested;
     public event EventHandler<(string Goal, GuideStep Step)>? GuideTaskRequested;
     public event EventHandler<GuideStepReport>? GuideStepReported;
+    /// <summary>A guide target was highlighted; Step.Target is the UIA-snapped point on Display.</summary>
+    public event EventHandler<(GuideStep Step, DisplayInfo Display)>? GuideTargetShown;
     public event EventHandler<IReadOnlyList<string>>? FollowupsRequested;
     public event EventHandler<(NormalizedPoint Target, string Label, int HoldMs, DisplayInfo Display)>? PinCursorRequested;
 
@@ -595,30 +597,35 @@ public sealed class DesktopToolExecutor
 
         GuideTaskRequested?.Invoke(this, (goal, step));
 
-        // Spotlight the step target on the overlay when one was provided.
-        if (step.Target is { } target)
-        {
-            var display = ActionDisplay();
-            var controls = _uia.GetInteractiveControls(display);
-            var snapped = UiaSnapper.SnapPoint(target, controls);
-            _overlay.ShowElements(
-            [
-                new DrawElement
-                {
-                    Kind = DrawElementKind.Circle,
-                    X = snapped.Point.X,
-                    Y = snapped.Point.Y,
-                    Radius = 42,
-                    Color = "#F5A623",
-                    Label = step.TargetLabel ?? step.Instruction,
-                    DisplayName = display.DeviceName
-                }
-            ], step.Instruction);
-            CursorActionRequested?.Invoke(this, (snapped.Point, step.TargetLabel ?? step.Instruction, display));
-        }
+        if (step.Target is not null) ShowGuideTarget(step, ActionDisplay());
 
         return new ToolExecutionResult(req.CallId, req.ToolName, true,
             $"Guiding toward \"{goal}\". Current step: {step.Instruction}");
+    }
+
+    /// <summary>Boxes the step's target (snapped to the nearest UIA control) and flies the cursor there.</summary>
+    private void ShowGuideTarget(GuideStep step, DisplayInfo display)
+    {
+        if (step.Target is not { } target) return;
+        var snapped = UiaSnapper.SnapPoint(target, _uia.GetInteractiveControls(display)).Point;
+        var label = step.TargetLabel ?? step.Instruction;
+        // shortcut: solid box — the overlay renderer has no dash style yet.
+        _overlay.ShowElements(
+        [
+            new DrawElement
+            {
+                Kind = DrawElementKind.Box,
+                X = CoordinateMath.ClampNorm(snapped.X - 30),
+                Y = CoordinateMath.ClampNorm(snapped.Y - 30),
+                W = 60,
+                H = 60,
+                Color = "#F5A623",
+                Label = label,
+                DisplayName = display.DeviceName
+            }
+        ], step.Instruction);
+        CursorActionRequested?.Invoke(this, (snapped, label, display));
+        GuideTargetShown?.Invoke(this, (step with { Target = snapped }, display));
     }
 
     private ToolExecutionResult ExecuteReportGuideStep(ToolCallRequest req)
@@ -637,6 +644,8 @@ public sealed class DesktopToolExecutor
         var nextStep = root.TryGetProperty("next_step", out var ns) ? ParseGuideStep(ns) : null;
         var report = new GuideStepReport(status, feedback, nextStep);
         GuideStepReported?.Invoke(this, report);
+        if (nextStep?.Target is not null && status is GuideStepStatus.Done or GuideStepStatus.NotYet)
+            ShowGuideTarget(nextStep, ActionDisplay());
         var msg = status switch
         {
             GuideStepStatus.GoalComplete => $"Guide complete.{(feedback is null ? "" : $" {feedback}")}",
