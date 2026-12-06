@@ -42,6 +42,7 @@ public sealed partial class App : Application
     public JobWorkspaceManager Workspaces { get; }
     public AutonomousJobRunner Jobs { get; }
     public RoutineScheduler Routines { get; }
+    public TaskSuggestionService Suggestions { get; }
     public GlobalHotkeyService Hotkeys { get; }
     public SystemTrayService Tray { get; }
 
@@ -103,6 +104,7 @@ public sealed partial class App : Application
         Workspaces = new JobWorkspaceManager();
         Jobs = new AutonomousJobRunner(Database, Workspaces, LlmRouter, ToolExecutor, OneBrain);
         Routines = new RoutineScheduler(Database, OnRoutineDueAsync, autoStart: true);
+        Suggestions = new TaskSuggestionService(LlmRouter, Database);
         Hotkeys = new GlobalHotkeyService();
         Tray = new SystemTrayService();
 

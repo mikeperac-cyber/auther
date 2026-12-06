@@ -75,6 +75,9 @@ public sealed record SpawnAgentRequestInfo(
     string Goal,
     string? ParentJobId);
 
+/// <summary>A job Auther suggests for today, from the user's recent prompts.</summary>
+public sealed record TaskSuggestion(string Id, string Title, string Why, string Plan, bool Daily);
+
 public sealed record GuideStep(
     string Instruction,
     NormalizedPoint? Target = null,

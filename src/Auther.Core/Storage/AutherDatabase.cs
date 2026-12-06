@@ -226,6 +226,24 @@ public sealed class AutherDatabase : IDisposable
         return dict;
     }
 
+    private const string RecentPromptsKey = "recent:prompts";
+
+    /// <summary>Keeps the user's 30 newest prompts (200 chars each), newest first, for daily suggestions.</summary>
+    public void AppendRecentPrompt(string prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return;
+        var trimmed = prompt.Trim();
+        var list = LoadRecentPrompts().Prepend(trimmed.Length > 200 ? trimmed[..200] : trimmed).Take(30).ToList();
+        SaveMemory(RecentPromptsKey, JsonSerializer.Serialize(list));
+    }
+
+    public IReadOnlyList<string> LoadRecentPrompts()
+    {
+        if (!LoadAllMemory().TryGetValue(RecentPromptsKey, out var json)) return [];
+        try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; }
+        catch { return []; }
+    }
+
     public void SaveAudioConfig(AudioConfig config) =>
         SaveMemory("config:audio", JsonSerializer.Serialize(config));
 

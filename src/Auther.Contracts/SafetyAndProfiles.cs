@@ -192,4 +192,6 @@ public sealed record AppPreferences
     public string DictationCustomWords { get; init; } = string.Empty;
     /// <summary>Show spoken replies as a word-by-word caption at the bottom of the screen.</summary>
     public bool CaptionsEnabled { get; init; } = false;
+    /// <summary>Offer "ideas for today" cards built from recent prompts when the panel opens.</summary>
+    public bool SuggestTasks { get; init; } = true;
 }

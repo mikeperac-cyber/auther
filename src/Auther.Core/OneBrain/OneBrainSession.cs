@@ -267,6 +267,10 @@ public sealed class OneBrainSession
         // Serialize turns so rapid Enter/voice submissions can't interleave history, OCR, or speech.
         await _askLock.WaitAsync(ct);
         IsTurnActive = true;
+        if (!userPrompt.StartsWith("[guide]", StringComparison.Ordinal))
+        {
+            try { _db.AppendRecentPrompt(userPrompt); } catch { }
+        }
         // Bind the turn to the monitor the user is on now, so actions land where the model looked.
         _tools.TurnDisplay = _capture.GetActiveDisplay();
         try
@@ -666,7 +670,7 @@ public sealed class OneBrainSession
     }
 
     /// <summary>Wraps observed text as data; an embedded closing tag is escaped so content can't break out early.</summary>
-    internal static string WrapUntrusted(string source, string text) =>
+    public static string WrapUntrusted(string source, string text) =>
         $"<untrusted_screen_data source=\"{source}\">" +
         System.Text.RegularExpressions.Regex.Replace(text ?? string.Empty, "</untrusted_screen_data",
             "&lt;/untrusted_screen_data", System.Text.RegularExpressions.RegexOptions.IgnoreCase) +
@@ -730,13 +734,17 @@ public sealed class OneBrainSession
             _history.RemoveAt(1);
     }
 
+    // App bookkeeping rows (settings, prompt history, suggestion caches, agent templates) aren't standing context.
+    private static bool IsStandingContext(string key) =>
+        !(key.StartsWith("config:") || key.StartsWith("recent:") || key.StartsWith("suggestions:") || key.StartsWith("template:"));
+
     private void EnsureSystemPrompt()
     {
         if (_history.Count > 0) return;
         var memories = _db.LoadAllMemory();
         var memBlock = memories.Count == 0
             ? string.Empty
-            : "\nStanding Context:\n" + string.Join("\n", memories.Where(kv => !kv.Key.StartsWith("config:")).Take(12).Select(kv => $"- {kv.Key}: {kv.Value}"));
+            : "\nStanding Context:\n" + string.Join("\n", memories.Where(kv => IsStandingContext(kv.Key)).Take(12).Select(kv => $"- {kv.Key}: {kv.Value}"));
 
         _history.Add(new ChatMessage("system", $"""
             You are Auther, a screen-aware desktop agent for Windows — part computer user, part task-doer, part note-taker.

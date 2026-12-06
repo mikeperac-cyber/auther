@@ -93,7 +93,7 @@ public sealed partial class ArcNotchWindow : Window
             OpenStudio3D();
         });
         _app.ToolExecutor.BoardDrawn += (_, title) => DispatcherQueue.TryEnqueue(() =>
-            AddActivityRow("", $"Drew {title}", Color.FromArgb(255, 238, 227, 207), Color.FromArgb(255, 90, 61, 22)));
+            AddActivityRow("\uE70F", $"Drew {title}", Color.FromArgb(255, 238, 227, 207), Color.FromArgb(255, 90, 61, 22)));
         _app.ToolExecutor.ApprovalRequested += (_, req) => DispatcherQueue.TryEnqueue(() =>
         {
             _pendingInlineApproval = req;
@@ -218,6 +218,7 @@ public sealed partial class ArcNotchWindow : Window
         {
             Win32WindowHelper.ActivateWindow(WindowNative.GetWindowHandle(this));
             PromptBox.Focus(FocusState.Programmatic);
+            _ = RefreshIdeasAsync();
         }
         UpdateAmbientVisibility();
         if (expanded) ScheduleAutoCollapse();
@@ -666,6 +667,93 @@ public sealed partial class ArcNotchWindow : Window
         if (_streamingBubbleText?.Parent is Border streamed) BubblesStack.Children.Remove(streamed);
         _streamingBubbleText = null;
         foreach (var chunk in chunks) AddSpeechBubble(chunk, isUser: false);
+    }
+
+    private Border? _ideasCard;
+    private bool _ideasLoading;
+
+    /// <summary>Fetches today's ideas (cached per day; generated only here, when the panel opens) and shows them.</summary>
+    private async Task RefreshIdeasAsync()
+    {
+        if (_ideasLoading) return;
+        _ideasLoading = true;
+        try
+        {
+            var enabled = _app.Preferences?.SuggestTasks == true;
+            var ideas = await Task.Run(() => _app.Suggestions.GetTodayAsync(_app.ActiveProfile, enabled));
+            RenderIdeas(ideas);
+        }
+        catch { }
+        finally { _ideasLoading = false; }
+    }
+
+    private void RenderIdeas(IReadOnlyList<TaskSuggestion> ideas)
+    {
+        if (_ideasCard is not null) BubblesStack.Children.Remove(_ideasCard);
+        _ideasCard = null;
+        if (ideas.Count == 0) return;
+
+        var list = new StackPanel { Spacing = 6 };
+        list.Children.Add(new TextBlock
+        {
+            Text = ideas.Count == 1 ? "1 idea for today" : $"{ideas.Count} ideas for today",
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 245, 245, 247)),
+            FontSize = 12.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        foreach (var idea in ideas)
+        {
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var title = new TextBlock
+            {
+                Text = idea.Daily ? $"↻ {idea.Title}" : idea.Title,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 226, 226, 234)),
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTipService.SetToolTip(title, $"Why: {idea.Why}\n\nPlan: {idea.Plan}");
+            row.Children.Add(title);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            Button Pill(string text, RoutedEventHandler click, bool primary = false)
+            {
+                var b = new Button
+                {
+                    Content = text,
+                    Style = (Style)Application.Current.Resources[primary ? "IceGelPillButtonStyle" : "GelPillButtonStyle"],
+                    Padding = new Thickness(9, 3, 9, 3),
+                    FontSize = 10.5
+                };
+                b.Click += click;
+                return b;
+            }
+            buttons.Children.Add(Pill("Do it", (_, _) => StartIdea(idea, row), primary: true));
+            buttons.Children.Add(Pill("Adjust", (_, _) => { PromptBox.Text = idea.Plan; PromptBox.Focus(FocusState.Programmatic); }));
+            buttons.Children.Add(Pill("Nah", (_, _) => { _app.Suggestions.Dismiss(idea.Id); list.Children.Remove(row); }));
+            Grid.SetColumn(buttons, 1);
+            row.Children.Add(buttons);
+            list.Children.Add(row);
+        }
+        _ideasCard = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(255, 35, 35, 42)),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(13, 10, 13, 10),
+            Child = list
+        };
+        BubblesStack.Children.Insert(Math.Min(1, BubblesStack.Children.Count), _ideasCard);
+    }
+
+    /// <summary>Do it: starts a background job under the current safety mode (and a daily routine when it repeats).</summary>
+    private void StartIdea(TaskSuggestion idea, FrameworkElement row)
+    {
+        _app.Suggestions.Dismiss(idea.Id);
+        if (row.Parent is Panel p) p.Children.Remove(row);
+        if (idea.Daily) _app.Routines.CreateRoutine(idea.Title, idea.Plan, "daily");
+        _ = _app.Jobs.StartJobAsync(_app.ActiveProfile, idea.Title, idea.Plan, _app.OneBrain.SafetyMode);
+        AddActivityRow("\uE768", $"Started {idea.Title}", Color.FromArgb(255, 211, 240, 220), Color.FromArgb(255, 29, 90, 51));
     }
 
     private void ShowReplyActions(string? replyText)
