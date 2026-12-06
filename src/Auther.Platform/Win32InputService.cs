@@ -42,9 +42,12 @@ public sealed class Win32InputService : IInputService
     {
         var p0 = CoordinateMath.NormToPixel(from, display);
         var p1 = CoordinateMath.NormToPixel(to, display);
-        SetCursorPos(p0.X, p0.Y);
+        if (!SetCursorPos(p0.X, p0.Y))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SetCursorPos failed before drag.");
         Thread.Sleep(25);
-        SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
+        var down = new INPUT { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN } } };
+        if (SendInput(1, [down], Marshal.SizeOf<INPUT>()) != 1)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SendInput rejected the drag's button press.");
         const int steps = 12;
         for (var i = 1; i <= steps; i++)
         {
@@ -54,7 +57,8 @@ public sealed class Win32InputService : IInputService
             SetCursorPos(ix, iy);
             Thread.Sleep(8);
         }
-        SendMouseEvent(MOUSEEVENTF_LEFTUP);
+        if (!SendMouseReleaseOnly(MOUSEEVENTF_LEFTUP))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SendInput rejected the drag's button release.");
     }
 
     public void TypeText(string text)
@@ -75,7 +79,8 @@ public sealed class Win32InputService : IInputService
             });
         }
         var arr = inputs.ToArray();
-        SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        var inserted = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        EnsureKeyboardInserted(inserted, (uint)arr.Length, [], SendKeyReleaseOnly, Marshal.GetLastWin32Error());
     }
 
     public void SendHotkeys(IReadOnlyList<string> keys)
@@ -91,7 +96,8 @@ public sealed class Win32InputService : IInputService
             inputs.Add(KeyInput(vks[i], true));
 
         var arr = inputs.ToArray();
-        SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        var inserted = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        EnsureKeyboardInserted(inserted, (uint)arr.Length, vks, SendKeyReleaseOnly, Marshal.GetLastWin32Error());
     }
 
     public void Scroll(DisplayInfo display, NormalizedPoint? hoverAt, string direction, int notches)
@@ -219,6 +225,24 @@ public sealed class Win32InputService : IInputService
             $"SendInput inserted {inserted} of {requested} mouse events; the click was not retried.");
     }
 
+    internal static void EnsureKeyboardInserted(
+        uint inserted, uint requested, IReadOnlyList<ushort> heldVks, Func<ushort, bool> releaseKey, int nativeError)
+    {
+        if (inserted == requested) return;
+
+        // A partly inserted chord can leave modifiers down; release them, never replay the input.
+        foreach (var vk in heldVks)
+        {
+            try { releaseKey(vk); }
+            catch { /* keep the original failure */ }
+        }
+        throw new Win32Exception(nativeError,
+            $"SendInput inserted {inserted} of {requested} keyboard events; input was not retried.");
+    }
+
+    private static bool SendKeyReleaseOnly(ushort vk) =>
+        SendInput(1, [KeyInput(vk, true)], Marshal.SizeOf<INPUT>()) == 1;
+
     private static bool SendMouseReleaseOnly(uint releaseFlag)
     {
         var input = new INPUT
@@ -229,23 +253,13 @@ public sealed class Win32InputService : IInputService
         return SendInput(1, [input], Marshal.SizeOf<INPUT>()) == 1;
     }
 
-    private static void SendMouseEvent(uint flags)
-    {
-        var input = new INPUT
-        {
-            type = INPUT_MOUSE,
-            u = new InputUnion { mi = new MOUSEINPUT { dwFlags = flags } }
-        };
-        SendInput(1, [input], Marshal.SizeOf<INPUT>());
-    }
-
     private static INPUT KeyInput(ushort vk, bool keyUp) => new()
     {
         type = INPUT_KEYBOARD,
         u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = keyUp ? KEYEVENTF_KEYUP : 0 } }
     };
 
-    private static ushort MapKeyToVk(string key) => key.Trim().ToLowerInvariant() switch
+    public static ushort MapKeyToVk(string key) => key.Trim().ToLowerInvariant() switch
     {
         "ctrl" or "control" => 0x11,
         "alt" or "menu" => 0x12,
@@ -261,6 +275,12 @@ public sealed class Win32InputService : IInputService
         "up" => 0x26,
         "right" => 0x27,
         "down" => 0x28,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" or "pgup" => 0x21,
+        "pagedown" or "pgdn" => 0x22,
+        "insert" or "ins" => 0x2D,
+        var f when f.Length is 2 or 3 && f[0] == 'f' && int.TryParse(f[1..], out var n) && n is >= 1 and <= 24 => (ushort)(0x6F + n),
         var s when s.Length == 1 && char.IsLetterOrDigit(s[0]) => char.ToUpperInvariant(s[0]),
         _ => 0
     };

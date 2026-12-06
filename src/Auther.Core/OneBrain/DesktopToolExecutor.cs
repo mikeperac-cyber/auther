@@ -435,22 +435,44 @@ public sealed class DesktopToolExecutor
             return new ToolExecutionResult(req.CallId, req.ToolName, false,
                 "type_text_or_hotkey requires at least one of 'text' or 'keys'.");
 
-        if (hasText)
-            _input.TypeText(t.GetString()!);
-        else
-            _input.SendHotkeys(k.EnumerateArray().Select(e => e.GetString() ?? string.Empty).Where(s => s.Length > 0).ToList());
         var did = hasText ? "typed text" : "sent hotkey";
+        try
+        {
+            if (hasText)
+                _input.TypeText(t.GetString()!);
+            else
+            {
+                var keys = k.EnumerateArray().Select(e => e.GetString() ?? string.Empty).Where(s => s.Length > 0).ToList();
+                var unknown = keys.Where(key => Win32InputService.MapKeyToVk(key) == 0).ToList();
+                if (unknown.Count > 0)
+                    return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                        $"Unknown hotkey key(s): {string.Join(", ", unknown)}. Nothing was sent.");
+                _input.SendHotkeys(keys);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, $"Input delivery failed ({did}): {ex.Message}");
+        }
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Dispatched: {did}. {PostActionState()}");
     }
 
     private ToolExecutionResult ExecuteDrag(ToolCallRequest req)
     {
-        var display = _capture.GetActiveDisplay();
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
-        var from = NormalizedPoint.Clamped(ReadDouble(doc.RootElement, "from_x"), ReadDouble(doc.RootElement, "from_y"));
-        var to = NormalizedPoint.Clamped(ReadDouble(doc.RootElement, "to_x"), ReadDouble(doc.RootElement, "to_y"));
-        _input.DragAndDrop(from, to, display);
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, "Drag completed.");
+        var root = doc.RootElement;
+        if (!TryReadFiniteCoordinate(root, "from_x", out var fx) || !TryReadFiniteCoordinate(root, "from_y", out var fy) ||
+            !TryReadFiniteCoordinate(root, "to_x", out var tx) || !TryReadFiniteCoordinate(root, "to_y", out var ty))
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                "drag_and_drop requires from_x, from_y, to_x and to_y as finite numbers in the normalized 0–1000 range.");
+
+        var display = _capture.GetActiveDisplay();
+        try { _input.DragAndDrop(NormalizedPoint.Clamped(fx, fy), NormalizedPoint.Clamped(tx, ty), display); }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, $"Drag delivery failed: {ex.Message}");
+        }
+        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Drag completed. {PostActionState()}");
     }
 
     private ToolExecutionResult ExecuteOpenApp(ToolCallRequest req)

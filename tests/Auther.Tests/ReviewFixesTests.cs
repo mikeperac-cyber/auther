@@ -303,6 +303,91 @@ public sealed class ReviewFixesTests
         Assert.Empty(fixture.Overlay.ClickFlashes);
     }
 
+    private static Task<ToolExecutionResult> RunToolAsync(DesktopToolExecutor tools, string tool, string argumentsJson) =>
+        tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N"), tool, argumentsJson),
+            SafetyMode.VoiceAuto, preApproved: true);
+
+    [Fact]
+    public async Task Drag_MissingCoordinate_FailsWithoutInput()
+    {
+        using var fixture = new ClickFixture();
+        var result = await RunToolAsync(fixture.Tools, CanonicalTools.DragAndDrop, """{"from_x":100,"to_x":200,"to_y":200}""");
+        Assert.False(result.Success);
+        Assert.Empty(fixture.Input.Drags);
+    }
+
+    [Fact]
+    public async Task Drag_AllCoordinates_DragsOnceOnActiveDisplay()
+    {
+        using var fixture = new ClickFixture();
+        var active = new DisplayInfo("SECOND", 1920, 0, 2560, 1440, 1.5, false);
+        fixture.Capture.ActiveDisplay = active;
+        var result = await RunToolAsync(fixture.Tools, CanonicalTools.DragAndDrop,
+            """{"from_x":100,"from_y":150,"to_x":200,"to_y":250}""");
+        Assert.True(result.Success);
+        var drag = Assert.Single(fixture.Input.Drags);
+        Assert.Equal(new NormalizedPoint(100, 150), drag.From);
+        Assert.Equal(new NormalizedPoint(200, 250), drag.To);
+        Assert.Equal(active, drag.Display);
+    }
+
+    [Fact]
+    public async Task Hotkey_UnknownKey_FailsNamingTheKey()
+    {
+        using var fixture = new ClickFixture();
+        var result = await RunToolAsync(fixture.Tools, CanonicalTools.TypeTextOrHotkey, """{"keys":["ctrl","shiftt"]}""");
+        Assert.False(result.Success);
+        Assert.Contains("shiftt", result.Output, StringComparison.Ordinal);
+        Assert.Empty(fixture.Input.Hotkeys);
+    }
+
+    [Fact]
+    public async Task TypeText_InputThrows_ReportsFailure()
+    {
+        using var fixture = new ClickFixture();
+        fixture.Input.TypeException = new Win32Exception(5, "SendInput inserted 0 of 4 keyboard events");
+        var result = await RunToolAsync(fixture.Tools, CanonicalTools.TypeTextOrHotkey, """{"text":"hi"}""");
+        Assert.False(result.Success);
+        Assert.Contains("SendInput inserted 0 of 4", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Hotkey_InputThrows_ReportsFailure()
+    {
+        using var fixture = new ClickFixture();
+        fixture.Input.HotkeyException = new Win32Exception(5, "SendInput inserted 1 of 4 keyboard events");
+        var result = await RunToolAsync(fixture.Tools, CanonicalTools.TypeTextOrHotkey, """{"keys":["ctrl","s"]}""");
+        Assert.False(result.Success);
+        Assert.Contains("SendInput inserted 1 of 4", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void KeyboardPartialInsert_ReleasesHeldKeysAndThrows()
+    {
+        var released = new List<ushort>();
+        var ex = Assert.Throws<Win32Exception>(() => Win32InputService.EnsureKeyboardInserted(
+            1, 4, [0x11, 0x53], vk => { released.Add(vk); return true; }, 5));
+        Assert.Equal(5, ex.NativeErrorCode);
+        Assert.Equal([(ushort)0x11, (ushort)0x53], released);
+    }
+
+    [Fact]
+    public void KeyboardCompleteInsert_NeitherReleasesNorThrows()
+    {
+        var released = new List<ushort>();
+        Win32InputService.EnsureKeyboardInserted(4, 4, [0x11, 0x53], vk => { released.Add(vk); return true; }, 5);
+        Assert.Empty(released);
+    }
+
+    [Theory]
+    [InlineData("f5", 0x74)]
+    [InlineData("home", 0x24)]
+    [InlineData("pagedown", 0x22)]
+    [InlineData("ctrl", 0x11)]
+    [InlineData("shiftt", 0)]
+    public void MapKeyToVk_MapsKnownKeysAndRejectsUnknown(string key, int vk) =>
+        Assert.Equal((ushort)vk, Win32InputService.MapKeyToVk(key));
+
     private static Task<ToolExecutionResult> RunClickAsync(DesktopToolExecutor tools, string argumentsJson) =>
         tools.ExecuteAsync(new ToolCallRequest(
             Guid.NewGuid().ToString("N"), CanonicalTools.ClickUiElement, argumentsJson),
@@ -1099,9 +1184,22 @@ public sealed class ReviewFixesTests
             if (ClickException is not null) throw ClickException;
             Clicks.Add((n, d, b));
         }
-        public void DragAndDrop(NormalizedPoint f, NormalizedPoint t, DisplayInfo d) { }
-        public void TypeText(string t) { }
-        public void SendHotkeys(IReadOnlyList<string> k) { }
+        public List<(NormalizedPoint From, NormalizedPoint To, DisplayInfo Display)> Drags { get; } = [];
+        public List<string> Typed { get; } = [];
+        public List<IReadOnlyList<string>> Hotkeys { get; } = [];
+        public Exception? TypeException { get; set; }
+        public Exception? HotkeyException { get; set; }
+        public void DragAndDrop(NormalizedPoint f, NormalizedPoint t, DisplayInfo d) => Drags.Add((f, t, d));
+        public void TypeText(string t)
+        {
+            if (TypeException is not null) throw TypeException;
+            Typed.Add(t);
+        }
+        public void SendHotkeys(IReadOnlyList<string> k)
+        {
+            if (HotkeyException is not null) throw HotkeyException;
+            Hotkeys.Add(k);
+        }
         public void Scroll(DisplayInfo d, NormalizedPoint? h, string dir, int n) { }
         public bool OpenOrFocusApp(string a, IReadOnlyList<string>? args = null) => true;
         public bool SwitchWindow(string m, string? t = null) => true;
