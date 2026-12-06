@@ -179,3 +179,10 @@ No code changes. This makes later diffs reviewable.
 4. **Lesson recording.** `Mp4LessonRecorder` exists in `Auther.Drawing` but nothing calls it. Add "record this lesson" with start/stop in the notch and an output in the Work Shelf. Check first that it still records without the removed `Vortice.MediaFoundation` package.
 5. **Edge-Stack pinned cards** (spec milestone 3): pin a note, answer or drawing to the screen edge. No code exists yet.
 6. **Type-and-submit in one call.** Add `submit: true` to `type_text_or_hotkey`, which presses Enter only after typing was fully inserted. This replaces the text+keys combination the tool now rejects.
+
+## Results (2026-12-06)
+
+- `dotnet test tests/Auther.Tests/Auther.Tests.csproj`: 94/94 passed.
+- VS MSBuild `src/Auther.App/Auther.App.csproj -p:Platform=x64`: succeeded, no compiler warnings.
+- Found and fixed beyond the plan: streamed tool-call names were doubled on OpenAI-compatible providers (`82638db`); "open ink note" launched an app instead of the note (`9123738`).
+- **Pending, by hand on Windows:** the Task 2, Task 3 and Task 6 manual checks (note survives Pop/Save/"notepad", elevated-window typing failure, 4,000-character note, mixed-DPI drawing, Calculator clicks across monitors, TutorOnly/declined approval) and the before/after timing runs. None were run in this session.
