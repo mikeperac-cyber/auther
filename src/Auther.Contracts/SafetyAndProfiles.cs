@@ -194,4 +194,6 @@ public sealed record AppPreferences
     public bool CaptionsEnabled { get; init; } = false;
     /// <summary>Offer "ideas for today" cards built from recent prompts when the panel opens.</summary>
     public bool SuggestTasks { get; init; } = true;
+    /// <summary>Ink notes use a handwriting font and write Auther's text out as if by hand.</summary>
+    public bool NoteHandwriting { get; init; } = true;
 }

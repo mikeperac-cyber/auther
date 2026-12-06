@@ -1,6 +1,8 @@
 using Auther.App.Shell;
 using Auther.Contracts;
+using Auther.Core.OneBrain;
 using Auther.Platform;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -52,8 +54,68 @@ public sealed partial class InkNotepadWindow : Window
         Closed += (_, _) =>
         {
             _isClosed = true;
+            _revealTimer?.Stop();
         };
+        ApplyHandwritingFont();
+        // TextBox marks pointer presses handled, so listen for handled ones too.
+        EditorBox.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(OnEditorPointerPressed), true);
     }
+
+    private static readonly FontFamily HandFont = new("Ink Free");
+    private static readonly FontFamily PlainFont = new("Segoe UI Variable Text");
+    private bool Handwriting => _app.Preferences?.NoteHandwriting != false;
+    private void ApplyHandwritingFont() => EditorBox.FontFamily = Handwriting ? HandFont : PlainFont;
+
+    private void OnHandwritingClicked(object sender, RoutedEventArgs e)
+    {
+        if (_app.Preferences is { } prefs) _app.SavePreferences(prefs with { NoteHandwriting = !Handwriting });
+        ApplyHandwritingFont();
+    }
+
+    // Write-out animation state: the full text being revealed, its already-visible prefix and the frame plan.
+    private DispatcherQueueTimer? _revealTimer;
+    private string? _revealFull;
+    private string _revealBase = string.Empty;
+    private IReadOnlyList<int> _revealSteps = [];
+    private int _revealFrame;
+
+    private void StartReveal(string baseText, string fullText)
+    {
+        _revealBase = baseText;
+        _revealFull = fullText;
+        _revealSteps = NoteRevealPlan.Steps(fullText.Length - baseText.Length);
+        _revealFrame = 0;
+        EditorBox.Text = baseText;
+        if (_revealTimer is null)
+        {
+            _revealTimer = DispatcherQueue.CreateTimer();
+            _revealTimer.Interval = TimeSpan.FromMilliseconds(30);
+            _revealTimer.Tick += (_, _) => RevealNextFrame();
+        }
+        _revealTimer.Start();
+    }
+
+    private void RevealNextFrame()
+    {
+        if (_revealFull is null || _revealFrame >= _revealSteps.Count) { FinishReveal(); return; }
+        EditorBox.Text = _revealFull[..(_revealBase.Length + _revealSteps[_revealFrame++])];
+        EditorBox.SelectionStart = EditorBox.Text.Length;
+        if (_revealFrame >= _revealSteps.Count) FinishReveal();
+    }
+
+    /// <summary>Shows the whole note at once (end of the animation, or the user started typing or clicking).</summary>
+    private void FinishReveal()
+    {
+        _revealTimer?.Stop();
+        if (_revealFull is not { } full) return;
+        _revealFull = null;
+        if (EditorBox.Text != full) EditorBox.Text = full;
+        EditorBox.SelectionStart = full.Length;
+        UpdateWordCount();
+    }
+
+    private void OnEditorKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e) => FinishReveal();
+    private void OnEditorPointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => FinishReveal();
 
     public NormalizedPoint GetWindowCenterNormalized()
     {
@@ -68,21 +130,23 @@ public sealed partial class InkNotepadWindow : Window
         if (_isClosed) throw new ObjectDisposedException(nameof(InkNotepadWindow));
 
         if (!string.IsNullOrWhiteSpace(title)) NoteTitleText.Text = title;
-        if (append)
-        {
-            if (!string.IsNullOrEmpty(markdown))
-            {
-                var current = EditorBox.Text ?? string.Empty;
-                EditorBox.Text = string.IsNullOrEmpty(current) ? markdown : $"{current}\n\n{markdown}";
-            }
-        }
+        FinishReveal();
+        var current = EditorBox.Text ?? string.Empty;
+        var full = !append ? markdown ?? string.Empty
+            : string.IsNullOrEmpty(markdown) ? current
+            : string.IsNullOrEmpty(current) ? markdown : $"{current}\n\n{markdown}";
+        var keep = append ? current : string.Empty;
+
+        if (Handwriting && full.Length > keep.Length && full.StartsWith(keep, StringComparison.Ordinal))
+            StartReveal(keep, full);
         else
-            EditorBox.Text = markdown;
+            EditorBox.Text = full;
 
         EditorBox.SelectionStart = EditorBox.Text.Length;
         EditorBox.SelectionLength = 0;
-        // TextChanged doesn't fire for text set before the window loads, so refresh the count here.
-        UpdateWordCount();
+        // TextChanged doesn't fire for text set before the window loads, so refresh the count here
+        // (from the full note, even while it is still being written out).
+        UpdateWordCount(full);
         TagText.Text = "INK NOTE";
         StatusLineText.Text = $"Updated {DateTime.Now:t} · Click any swatch to change paper";
     }
@@ -114,11 +178,14 @@ public sealed partial class InkNotepadWindow : Window
         }
     }
 
-    private void OnEditorTextChanged(object sender, TextChangedEventArgs e) => UpdateWordCount();
-
-    private void UpdateWordCount()
+    private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
     {
-        var text = EditorBox.Text ?? string.Empty;
+        if (_revealFull is null) UpdateWordCount();
+    }
+
+    private void UpdateWordCount(string? fullText = null)
+    {
+        var text = fullText ?? EditorBox.Text ?? string.Empty;
         var words = text.Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;
         WordCountText.Text = $"{words} {(words == 1 ? "word" : "words")} · {text.Length} chars";
     }
@@ -138,6 +205,7 @@ public sealed partial class InkNotepadWindow : Window
                 return;
             }
 
+            FinishReveal();
             var text = EditorBox.Text?.Trim();
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -193,6 +261,7 @@ public sealed partial class InkNotepadWindow : Window
 
     private void OnCopyClicked(object sender, RoutedEventArgs e)
     {
+        FinishReveal();
         var dp = new DataPackage();
         dp.SetText(EditorBox.Text ?? string.Empty);
         Clipboard.SetContent(dp);
@@ -201,6 +270,7 @@ public sealed partial class InkNotepadWindow : Window
 
     private void OnSaveMarkdownClicked(object sender, RoutedEventArgs e)
     {
+        FinishReveal();
         var notesDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "Auther Notes");

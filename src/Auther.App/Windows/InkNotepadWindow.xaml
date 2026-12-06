@@ -81,7 +81,8 @@
                 FontFamily="Segoe UI Variable Text"
                 FontSize="14.5"
                 ScrollViewer.VerticalScrollBarVisibility="Auto"
-                TextChanged="OnEditorTextChanged" />
+                TextChanged="OnEditorTextChanged"
+                PreviewKeyDown="OnEditorKeyDown" />
         </Grid>
 
         <!-- Bottom Action Footer -->
@@ -89,6 +90,7 @@
             <Grid>
                 <TextBlock x:Name="WordCountText" Text="0 words" Foreground="#6D665C" FontSize="11.5" VerticalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                    <Button x:Name="HandwritingBtn" Content="Aa" Style="{StaticResource InkSketchButtonStyle}" Padding="9,4" Click="OnHandwritingClicked" ToolTipService.ToolTip="Handwriting font on or off" AutomationProperties.Name="Toggle handwriting font" />
                     <Button x:Name="ReadAloudBtn" Content="▶ Read" Style="{StaticResource InkSketchButtonStyle}" Padding="10,4" Click="OnReadAloudClicked" ToolTipService.ToolTip="Read this note aloud in your studio voice" />
                     <Button Content="Scan Screen" Style="{StaticResource InkSketchButtonStyle}" Padding="10,4" Click="OnCaptureScreenClicked" ToolTipService.ToolTip="OCR-read visible screen text into this note" />
                     <Button x:Name="PinTopBtn" Content="Pinned" Style="{StaticResource InkSketchButtonStyle}" Padding="9,4" Click="OnTogglePinClicked" />
