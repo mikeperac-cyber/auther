@@ -236,6 +236,8 @@ public sealed class OneBrainSession
         // Serialize turns so rapid Enter/voice submissions can't interleave history, OCR, or speech.
         await _askLock.WaitAsync(ct);
         IsTurnActive = true;
+        // Bind the turn to the monitor the user is on now, so actions land where the model looked.
+        _tools.TurnDisplay = _capture.GetActiveDisplay();
         try
         {
             return await AskAsyncCore(profile, userPrompt, includeScreenContext, speakReply, ct);
@@ -243,6 +245,7 @@ public sealed class OneBrainSession
         finally
         {
             IsTurnActive = false;
+            _tools.TurnDisplay = null;
             // Compact this turn's enriched user message back to the raw prompt for future turns.
             if (_pendingUserMsg is not null && _pendingRawPrompt is not null)
             {
@@ -317,7 +320,7 @@ public sealed class OneBrainSession
                 // no screen/action cues so general-knowledge questions get a lean, fast turn.
                 var wantsScreenCtx = PromptNeedsVisualImage(lower);
 
-                var display = _capture.GetActiveDisplay();
+                var display = _tools.TurnDisplay ?? _capture.GetActiveDisplay();
                 var uiaDisplay = display;
                 // UIA enumeration + foreground inspection are cross-process Win32 calls that can
                 // stall for seconds on busy/hung apps. Run them off the caller's context, bound the

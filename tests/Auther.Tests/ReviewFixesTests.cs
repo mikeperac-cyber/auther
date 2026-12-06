@@ -323,6 +323,33 @@ public sealed class ReviewFixesTests
             SafetyMode.VoiceAuto, preApproved: true);
 
     [Fact]
+    public async Task Click_CoordinatesUseTurnDisplayOverCurrentActive()
+    {
+        using var fixture = new ClickFixture();
+        var seen = new DisplayInfo("SEEN", 0, 0, 1920, 1080, 1.5, true);
+        fixture.Tools.TurnDisplay = seen;
+        fixture.Capture.ActiveDisplay = new DisplayInfo("MOVED-TO", 1920, 0, 2560, 1440, 1.0, false);
+
+        var result = await RunClickAsync(fixture.Tools, """{"x":100,"y":100}""");
+
+        Assert.True(result.Success);
+        Assert.Equal(seen, Assert.Single(fixture.Input.Clicks).Display);
+    }
+
+    [Fact]
+    public async Task Drag_UsesTurnDisplayOverCurrentActive()
+    {
+        using var fixture = new ClickFixture();
+        var seen = new DisplayInfo("SEEN", 0, 0, 1920, 1080, 1.5, true);
+        fixture.Tools.TurnDisplay = seen;
+        fixture.Capture.ActiveDisplay = new DisplayInfo("MOVED-TO", 1920, 0, 2560, 1440, 1.0, false);
+
+        await RunToolAsync(fixture.Tools, CanonicalTools.DragAndDrop, """{"from_x":1,"from_y":2,"to_x":3,"to_y":4}""");
+
+        Assert.Equal(seen, Assert.Single(fixture.Input.Drags).Display);
+    }
+
+    [Fact]
     public async Task Drag_MissingCoordinate_FailsWithoutInput()
     {
         using var fixture = new ClickFixture();

@@ -159,10 +159,12 @@ public sealed class AgentsAndRoutinesTests
     {
         private int _next;
         public List<string> RequestBodies { get; } = [];
+        public Action? OnChatRequest { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal) != true)
                 return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            OnChatRequest?.Invoke();
             RequestBodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct));
             var body = _next < bodies.Length ? bodies[_next++] : SseText("");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
@@ -236,6 +238,50 @@ public sealed class AgentsAndRoutinesTests
                 .Select(m => m.TryGetProperty("content", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.String ? c.GetString() : null)
                 .Single(c => c is not null && c.Contains("Ink Note 'T'"));
             Assert.Contains("<untrusted_screen_data source=\"tool\">", observation);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    /// <summary>Active display starts as SEEN; the test moves it to MOVED-TO while the model "thinks".</summary>
+    private sealed class MovingCaptureService : IScreenCaptureService
+    {
+        public static readonly DisplayInfo Seen = new("SEEN", 0, 0, 1920, 1080, 1.5, true);
+        public static readonly DisplayInfo MovedTo = new("MOVED-TO", 1920, 0, 2560, 1440, 1.0, false);
+        public DisplayInfo Active { get; set; } = Seen;
+        public DisplayInfo GetPrimaryDisplay() => Seen;
+        public DisplayInfo GetActiveDisplay() => Active;
+        public IReadOnlyList<DisplayInfo> GetDisplays() => [Seen, MovedTo];
+        public Task<(string, int, int, DisplayInfo)> CaptureScreenAsync(int maxEdgePx = 1280, CancellationToken ct = default) =>
+            Task.FromResult(("", 1280, 720, Seen));
+    }
+
+    [Fact]
+    public async Task AskAsync_CoordinateClickUsesDisplayFromTurnStartAndClearsAfter()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"auther-turndisp-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var db = new AutherDatabase(dbPath);
+            var secrets = new InMemorySecretStore();
+            var capture = new MovingCaptureService();
+            var uia = new FakeUiaService();
+            var input = new FakeInputService();
+            using var studio = new DaVinciStudioRenderer();
+            using var llm = new UniversalLlmRouter(secrets, new HttpClient(new ScriptedSseHandler(
+                SseToolCall(CanonicalTools.ClickUiElement, """{"x":100,"y":100}"""), SseText("Clicked."))
+            { OnChatRequest = () => capture.Active = MovingCaptureService.MovedTo }));
+            var tools = new DesktopToolExecutor(capture, uia, input, new FakeOverlay(), studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db);
+            var brain = new OneBrainSession(llm, tools, capture, uia, new FakeAudio(), secrets, db);
+            var profile = new ProviderProfile { Id = "t", Name = "Test", BaseUrl = "http://127.0.0.1:9/v1", ModelId = "m" };
+
+            await brain.AskAsync(profile, "please press the button near the top left", includeScreenContext: false, speakReply: false);
+
+            Assert.Equal(MovingCaptureService.Seen, Assert.Single(input.ClickDisplays));
+            Assert.Null(tools.TurnDisplay);
         }
         finally
         {
@@ -322,8 +368,9 @@ public sealed class AgentsAndRoutinesTests
     private sealed class FakeInputService : IInputService
     {
         public int ClickCount { get; private set; }
+        public List<DisplayInfo> ClickDisplays { get; } = [];
         public NormalizedPoint GetCursorNormalized(DisplayInfo d) => new(500, 500);
-        public void ClickAt(NormalizedPoint n, DisplayInfo d, string b = "left") => ClickCount++;
+        public void ClickAt(NormalizedPoint n, DisplayInfo d, string b = "left") { ClickCount++; ClickDisplays.Add(d); }
         public void DragAndDrop(NormalizedPoint f, NormalizedPoint t, DisplayInfo d) { }
         public void TypeText(string t) { }
         public void SendHotkeys(IReadOnlyList<string> k) { }

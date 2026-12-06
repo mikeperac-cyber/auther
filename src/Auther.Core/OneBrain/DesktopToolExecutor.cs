@@ -28,6 +28,8 @@ public sealed class DesktopToolExecutor
 
     public event EventHandler<ApprovalRequest>? ApprovalRequested;
     public Func<string, string, string, bool, Task>? NotepadCommand { get; set; }
+    /// <summary>Display the model observed this turn; coordinate actions target it even if the cursor has since moved.</summary>
+    public DisplayInfo? TurnDisplay { get; set; }
     public event EventHandler<Scene3D>? Scene3DRequested;
     public event EventHandler<SpawnAgentRequestInfo>? SpawnAgentRequested;
     public event EventHandler<(NormalizedPoint Target, string Label, DisplayInfo Display)>? CursorActionRequested;
@@ -273,7 +275,7 @@ public sealed class DesktopToolExecutor
                 // Bind every coordinate-based mark and its optional UIA snap to the same display as
                 // this group's OCR anchors. Deferring this until all labels are resolved keeps the
                 // result independent of whether coordinate elements occur before or after labels.
-                var groupDisplay = snapshot?.Display ?? _capture.GetActiveDisplay();
+                var groupDisplay = snapshot?.Display ?? ActionDisplay();
                 for (var i = 0; i < elements.Count; i++)
                 {
                     var element = elements[i];
@@ -360,7 +362,7 @@ public sealed class DesktopToolExecutor
                     "A named click requires a non-empty target_name. The named target is authoritative; provide coordinates only when you intend a coordinate click.");
 
             var queryName = tn.GetString()!.Trim();
-            display = _capture.GetActiveDisplay();
+            display = ActionDisplay();
             IReadOnlyList<UiaElementInfo> controls;
             try { controls = _uia.GetInteractiveControls(display); }
             catch { controls = []; }
@@ -400,7 +402,7 @@ public sealed class DesktopToolExecutor
                 return new ToolExecutionResult(req.CallId, req.ToolName, false,
                     "A coordinate click requires both x and y as finite numbers in the normalized 0–1000 range.");
 
-            display = _capture.GetActiveDisplay();
+            display = ActionDisplay();
             var raw = NormalizedPoint.Clamped(x, y);
             IReadOnlyList<UiaElementInfo> controls;
             try { controls = _uia.GetInteractiveControls(display); }
@@ -466,7 +468,7 @@ public sealed class DesktopToolExecutor
             return new ToolExecutionResult(req.CallId, req.ToolName, false,
                 "drag_and_drop requires from_x, from_y, to_x and to_y as finite numbers in the normalized 0–1000 range.");
 
-        var display = _capture.GetActiveDisplay();
+        var display = ActionDisplay();
         try { _input.DragAndDrop(NormalizedPoint.Clamped(fx, fy), NormalizedPoint.Clamped(tx, ty), display); }
         catch (Exception ex)
         {
@@ -596,7 +598,7 @@ public sealed class DesktopToolExecutor
         // Spotlight the step target on the overlay when one was provided.
         if (step.Target is { } target)
         {
-            var display = _capture.GetActiveDisplay();
+            var display = ActionDisplay();
             var controls = _uia.GetInteractiveControls(display);
             var snapped = UiaSnapper.SnapPoint(target, controls);
             _overlay.ShowElements(
@@ -818,7 +820,7 @@ public sealed class DesktopToolExecutor
                 return new ToolExecutionResult(req.CallId, req.ToolName, false, "pin_cursor requires x and y (0-1000).");
             var label = doc.RootElement.TryGetProperty("label", out var l) ? l.GetString() ?? "Pinned" : "Pinned";
             var holdMs = (int)Math.Clamp(ReadDouble(doc.RootElement, "hold_ms", 30000), 1000, 300000);
-            var pinDisplay = _capture.GetActiveDisplay();
+            var pinDisplay = ActionDisplay();
             PinCursorRequested?.Invoke(this, (new NormalizedPoint(CoordinateMath.ClampNorm(x), CoordinateMath.ClampNorm(y)), label, holdMs, pinDisplay));
             return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Cursor pinned at ({x:F0},{y:F0}) for {holdMs / 1000}s.");
         }
@@ -838,7 +840,7 @@ public sealed class DesktopToolExecutor
             if (direction is not ("up" or "down"))
                 return new ToolExecutionResult(req.CallId, req.ToolName, false, "scroll_screen direction must be 'up' or 'down'.");
             var notches = (int)Math.Clamp(ReadDouble(root, "amount", 3), 1, 50);
-            var display = _capture.GetActiveDisplay();
+            var display = ActionDisplay();
             NormalizedPoint? hoverAt = null;
             if (root.TryGetProperty("x", out _) || root.TryGetProperty("y", out _))
             {
@@ -879,6 +881,8 @@ public sealed class DesktopToolExecutor
         }
         catch { return string.Empty; }
     }
+
+    private DisplayInfo ActionDisplay() => TurnDisplay ?? _capture.GetActiveDisplay();
 
     private static double ReadDouble(JsonElement el, string prop, double fallback = 0) =>
         el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : fallback;
