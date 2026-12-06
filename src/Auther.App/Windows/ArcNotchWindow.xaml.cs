@@ -641,11 +641,17 @@ public sealed partial class ArcNotchWindow : Window
             if (sender is Button { Tag: string prompt } && !string.IsNullOrWhiteSpace(prompt))
             {
                 FollowupChipsPanel.Visibility = Visibility.Collapsed;
-                PromptBox.Text = prompt;
-                await SubmitAskAsync();
+                await SubmitPromptAsync(prompt);
             }
         }
         catch { }
+    }
+
+    /// <summary>Asks <paramref name="prompt"/> through the panel's normal ask path (bubbles, phases, speech).</summary>
+    public Task SubmitPromptAsync(string prompt)
+    {
+        PromptBox.Text = prompt;
+        return SubmitAskAsync();
     }
 
     private void ShowReplyActions(string? replyText)
@@ -692,6 +698,7 @@ public sealed partial class ArcNotchWindow : Window
     {
         var prompt = PromptBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(prompt)) return;
+        _app.CloseFollowupChips();
 
         PromptBox.Text = string.Empty;
         FollowupChipsPanel.Visibility = Visibility.Collapsed;

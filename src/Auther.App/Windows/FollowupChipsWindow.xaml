@@ -1,0 +1,17 @@
+<Window
+    x:Class="Auther.App.Windows.FollowupChipsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Auther Follow-ups">
+
+    <Grid Background="Transparent">
+        <Border HorizontalAlignment="Center" VerticalAlignment="Top" Background="#EC161618" BorderBrush="#33FFFFFF"
+                BorderThickness="1" CornerRadius="16" Padding="8,6">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <StackPanel x:Name="ChipsPanel" Orientation="Horizontal" Spacing="6" />
+                <Button Content="Clear" Click="OnClearClicked" FontSize="11" Padding="9,3" Foreground="#8E8E93"
+                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="Clear follow-ups" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

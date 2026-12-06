@@ -291,7 +291,11 @@ public sealed partial class App : Application
         ToolExecutor.FollowupsRequested += (_, steps) =>
         {
             Audio.PlayChime("suggestion");
-            _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.ShowFollowupChips(steps));
+            var marks = Overlay.CurrentMarks.Select(m => m.Element).ToList();
+            _notchWindow?.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!ShowFollowupChipsOnScreen(steps, marks)) _notchWindow.ShowFollowupChips(steps);
+            });
         };
         ToolExecutor.PinCursorRequested += (_, pin) =>
         {
@@ -320,6 +324,7 @@ public sealed partial class App : Application
             SpokenCaption = null;
             if (Overlay.CurrentLiveCaption == said) Overlay.SetLiveCaption(null);
         };
+        Overlay.FrameUpdated += (_, _) => { if (_chips is not null && Overlay.CurrentMarks.Count == 0) CloseFollowupChips(); };
         // Guide click-to-advance: leave the low-level hook at once, then check the click on the UI thread.
         ScrollFollower.Clicked += (_, click) =>
         {
@@ -451,6 +456,24 @@ public sealed partial class App : Application
     }
 
     private BoardWindow? _board;
+    private FollowupChipsWindow? _chips;
+
+    /// <summary>Shows follow-up chips below the latest screen marks; false when nothing is drawn.</summary>
+    private bool ShowFollowupChipsOnScreen(IReadOnlyList<string> steps, IReadOnlyList<DrawElement> marks)
+    {
+        var lastName = marks.LastOrDefault(m => m.Surface == DrawSurface.Screen)?.DisplayName;
+        var display = Capture.GetDisplays().FirstOrDefault(d => d.DeviceName.Equals(lastName, StringComparison.OrdinalIgnoreCase))
+            ?? Capture.GetActiveDisplay();
+        if (_notchWindow is null || FollowupPlacement.Anchor(marks, display.DeviceName) is not { } anchor) return false;
+        _chips?.Close();
+        var chips = new FollowupChipsWindow(steps, anchor, display, _notchWindow.SubmitPromptAsync);
+        _chips = chips;
+        chips.Closed += (_, _) => { if (ReferenceEquals(_chips, chips)) _chips = null; };
+        return true;
+    }
+
+    /// <summary>On-screen chips go away with the drawing they sit under, and when the user asks something new.</summary>
+    internal void CloseFollowupChips() => _notchWindow?.DispatcherQueue.TryEnqueue(() => _chips?.Close());
     /// <summary>Sentence currently captioned while spoken (only when captions are on), and when it started.</summary>
     public string? SpokenCaption { get; private set; }
     public DateTimeOffset SpokenCaptionAt { get; private set; }
