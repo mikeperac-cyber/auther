@@ -383,7 +383,8 @@ public sealed class AgentsAndRoutinesTests
     {
         public List<DrawElement> Shown { get; } = [];
         public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) => Shown.AddRange(e);
-        public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) { }
+        public List<DrawElement> Appended { get; } = [];
+        public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) => Appended.AddRange(e);
         public void Clear() { }
         public void FlashClickTarget(NormalizedPoint p, string b = "left", DisplayInfo? d = null) { }
         public void SetLiveCaption(string? c) { }

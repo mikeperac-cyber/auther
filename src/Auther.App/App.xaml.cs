@@ -298,6 +298,15 @@ public sealed partial class App : Application
             Audio.PlayChime("pin");
             CompanionCursor?.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(pin.Target, pin.Label, pin.HoldMs, pin.Display));
         };
+        // Speak-and-draw board: windows must be created on the UI thread; tools run off it.
+        ToolExecutor.OpenBoard = title => RunOnUi(() =>
+        {
+            var board = new BoardWindow(this, title);
+            _board = board;
+            board.Activate();
+            return (IOverlayCanvas)board.Board;
+        });
+        ToolExecutor.IsBoardOpen = () => _board?.IsOpen == true;
         // Guide click-to-advance: leave the low-level hook at once, then check the click on the UI thread.
         ScrollFollower.Clicked += (_, click) =>
         {
@@ -426,6 +435,23 @@ public sealed partial class App : Application
             completion.TrySetException(new InvalidOperationException("The notepad UI dispatcher rejected the update."));
         }
         return completion.Task;
+    }
+
+    private BoardWindow? _board;
+
+    /// <summary>Runs <paramref name="create"/> on the notch window's UI thread and waits for the result.</summary>
+    private T RunOnUi<T>(Func<T> create)
+    {
+        var dispatcher = _notchWindow?.DispatcherQueue ?? throw new InvalidOperationException("The UI isn't ready.");
+        if (dispatcher.HasThreadAccess) return create();
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dispatcher.TryEnqueue(() =>
+            {
+                try { done.SetResult(create()); }
+                catch (Exception ex) { done.SetException(ex); }
+            }))
+            throw new InvalidOperationException("The UI dispatcher rejected the request.");
+        return done.Task.GetAwaiter().GetResult();
     }
 
     private Action? HandleNotepadCommand(string action, string title, string markdown, bool append)

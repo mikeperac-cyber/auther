@@ -45,7 +45,11 @@ public sealed record DrawElement
     public bool FollowScroll { get; init; } = true;
     /// <summary>DeviceName of the display this mark belongs to (null = active display at creation).</summary>
     public string? DisplayName { get; init; }
+    /// <summary>Board marks go to the grid-paper board window (0–1000 across its canvas), not a display.</summary>
+    public DrawSurface Surface { get; init; } = DrawSurface.Screen;
 }
+
+public enum DrawSurface { Screen, Board }
 
 /// <summary>One step of a speech-paced drawing program: optional narration + marks.</summary>
 public sealed record DrawProgramStep(

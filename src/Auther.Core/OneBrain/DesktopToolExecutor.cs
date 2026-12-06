@@ -181,11 +181,33 @@ public sealed class DesktopToolExecutor
 
     /// <summary>Speaks one narration line during a draw program (wired to OneBrain TTS by the host).</summary>
     public Func<string, Task>? SpeakLineAsync { get; set; }
+    /// <summary>Opens (or re-opens) the grid-paper board window with a title; set by the host.</summary>
+    public Func<string, IOverlayCanvas>? OpenBoard { get; set; }
+    /// <summary>False once the user has closed the board, so the next board mark opens a new one.</summary>
+    public Func<bool>? IsBoardOpen { get; set; }
+    /// <summary>Raised with the board title after a drawing put marks on the board.</summary>
+    public event EventHandler<string>? BoardDrawn;
+    private IOverlayCanvas? _board;
 
     private async Task<ToolExecutionResult> ExecuteDrawAsync(ToolCallRequest req, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
         string? caption = doc.RootElement.TryGetProperty("caption", out var cap) ? cap.GetString() : null;
+        var boardTitle = doc.RootElement.TryGetProperty("board_title", out var bt) ? bt.GetString() ?? "Board" : "Board";
+        var drewOnBoard = false;
+
+        // Sends board marks to the board window (opening it if needed) and returns the screen marks.
+        List<DrawElement>? RouteToBoard(List<DrawElement> visible, string? stepCaption)
+        {
+            var board = visible.Where(e => e.Surface == DrawSurface.Board).ToList();
+            if (board.Count == 0) return visible;
+            if (OpenBoard is null) return null;
+            if (_board is null || IsBoardOpen?.Invoke() == false) _board = OpenBoard(boardTitle);
+            _board.AppendElements(board, stepCaption);
+            drewOnBoard = true;
+            return visible.Where(e => e.Surface != DrawSurface.Board).ToList();
+        }
+        const string noBoard = "draw_on_screen: board marks need the board window, which isn't available here.";
 
         async Task<(List<DrawElement> Elements, string? Error)> ParseElements(JsonElement arr)
         {
@@ -196,6 +218,8 @@ public sealed class DesktopToolExecutor
 
             foreach (var item in arr.EnumerateArray())
             {
+                var onBoard = item.TryGetProperty("surface", out var sf) && sf.ValueKind == JsonValueKind.String
+                    && sf.GetString()!.Equals("board", StringComparison.OrdinalIgnoreCase);
                 var typeStr = item.TryGetProperty("type", out var t) ? (t.GetString() ?? "pointer").ToLowerInvariant() : "pointer";
                 var kind = typeStr switch
                 {
@@ -225,7 +249,7 @@ public sealed class DesktopToolExecutor
                     : null;
                 string? elementDisplayName = null;
 
-                if (!string.IsNullOrWhiteSpace(targetText))
+                if (!onBoard && !string.IsNullOrWhiteSpace(targetText))
                 {
                     if (_screenReader is null)
                         return ([], $"draw_on_screen could not resolve label '{targetText}' because screen reading is unavailable.");
@@ -266,13 +290,14 @@ public sealed class DesktopToolExecutor
                         : item.TryGetProperty("label", out var l) ? l.GetString() : null,
                     Color = item.TryGetProperty("color", out var c) ? c.GetString() ?? "#2563EB" : "#2563EB",
                     FontSize = ReadDouble(item, "font_size", 22),
-                    DisplayName = elementDisplayName
+                    DisplayName = elementDisplayName,
+                    Surface = onBoard ? DrawSurface.Board : DrawSurface.Screen
                 });
                 needsPointSnap.Add(string.IsNullOrWhiteSpace(targetText)
                     && kind is (DrawElementKind.Pointer or DrawElementKind.Circle or DrawElementKind.NumberBubble));
             }
 
-            if (elements.Any(el => el.Kind != DrawElementKind.Clear && el.DisplayName is null))
+            if (elements.Any(el => el.Kind != DrawElementKind.Clear && el.DisplayName is null && el.Surface == DrawSurface.Screen))
             {
                 // Bind every coordinate-based mark and its optional UIA snap to the same display as
                 // this group's OCR anchors. Deferring this until all labels are resolved keeps the
@@ -281,7 +306,7 @@ public sealed class DesktopToolExecutor
                 for (var i = 0; i < elements.Count; i++)
                 {
                     var element = elements[i];
-                    if (element.Kind == DrawElementKind.Clear || element.DisplayName is not null) continue;
+                    if (element.Kind == DrawElementKind.Clear || element.DisplayName is not null || element.Surface == DrawSurface.Board) continue;
 
                     if (needsPointSnap[i])
                     {
@@ -317,7 +342,9 @@ public sealed class DesktopToolExecutor
                 if (stepElements.Any(el => el.Kind == DrawElementKind.Clear))
                     _overlay.Clear();
 
-                var visibleElements = stepElements.Where(el => el.Kind != DrawElementKind.Clear).ToList();
+                var visibleElements = RouteToBoard(stepElements.Where(el => el.Kind != DrawElementKind.Clear).ToList(), stepCaption);
+                if (visibleElements is null)
+                    return new ToolExecutionResult(req.CallId, req.ToolName, false, noBoard);
                 if (visibleElements.Count > 0)
                     _overlay.AppendElements(visibleElements, stepCaption);
                 else if (stepCaption is not null)
@@ -335,6 +362,7 @@ public sealed class DesktopToolExecutor
 
             if (played == 0)
                 return new ToolExecutionResult(req.CallId, req.ToolName, false, "draw program had no steps.");
+            if (drewOnBoard) BoardDrawn?.Invoke(this, boardTitle);
             return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Played {played}-step drawing program.");
         }
 
@@ -344,7 +372,11 @@ public sealed class DesktopToolExecutor
         if (error is not null)
             return new ToolExecutionResult(req.CallId, req.ToolName, false, error);
 
-        _overlay.ShowElements(elements, caption);
+        var screenElements = RouteToBoard(elements, caption);
+        if (screenElements is null)
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, noBoard);
+        if (screenElements.Count > 0 || !drewOnBoard) _overlay.ShowElements(screenElements, caption);
+        if (drewOnBoard) BoardDrawn?.Invoke(this, boardTitle);
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Rendered {elements.Count} pen-stroke element(s).");
     }
 

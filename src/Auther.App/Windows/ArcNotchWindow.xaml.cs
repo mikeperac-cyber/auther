@@ -92,6 +92,8 @@ public sealed partial class ArcNotchWindow : Window
             AddActivityRow("\uF158", $"Opened 3D Studio · {scene.Title}", Color.FromArgb(255, 215, 229, 255), Color.FromArgb(255, 27, 58, 140));
             OpenStudio3D();
         });
+        _app.ToolExecutor.BoardDrawn += (_, title) => DispatcherQueue.TryEnqueue(() =>
+            AddActivityRow("", $"Drew {title}", Color.FromArgb(255, 238, 227, 207), Color.FromArgb(255, 90, 61, 22)));
         _app.ToolExecutor.ApprovalRequested += (_, req) => DispatcherQueue.TryEnqueue(() =>
         {
             _pendingInlineApproval = req;
