@@ -58,6 +58,8 @@ public interface IAudioService : IDisposable
 {
     event EventHandler<float>? MicLevelChanged;
     event EventHandler<bool>? SpeakingStateChanged;
+    /// <summary>Raised with the text of each utterance as it starts playing (drives live captions).</summary>
+    event EventHandler<string>? UtteranceStarted;
     event EventHandler<string>? VoiceEngineStatusChanged;
     string VoiceEngineStatus { get; }
     bool IsLocalNeuralReady { get; }

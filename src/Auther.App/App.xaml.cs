@@ -307,6 +307,19 @@ public sealed partial class App : Application
             return (IOverlayCanvas)board.Board;
         });
         ToolExecutor.IsBoardOpen = () => _board?.IsOpen == true;
+        OneBrain.SentenceSpeaking += (_, sentence) =>
+        {
+            if (Preferences?.CaptionsEnabled != true) return;
+            SpokenCaptionAt = DateTimeOffset.UtcNow;
+            SpokenCaption = sentence;
+            Overlay.SetLiveCaption(sentence);
+        };
+        Audio.SpeakingStateChanged += (_, speaking) =>
+        {
+            if (speaking || SpokenCaption is not { } said) return;
+            SpokenCaption = null;
+            if (Overlay.CurrentLiveCaption == said) Overlay.SetLiveCaption(null);
+        };
         // Guide click-to-advance: leave the low-level hook at once, then check the click on the UI thread.
         ScrollFollower.Clicked += (_, click) =>
         {
@@ -438,6 +451,9 @@ public sealed partial class App : Application
     }
 
     private BoardWindow? _board;
+    /// <summary>Sentence currently captioned while spoken (only when captions are on), and when it started.</summary>
+    public string? SpokenCaption { get; private set; }
+    public DateTimeOffset SpokenCaptionAt { get; private set; }
 
     /// <summary>Runs <paramref name="create"/> on the notch window's UI thread and waits for the result.</summary>
     private T RunOnUi<T>(Func<T> create)

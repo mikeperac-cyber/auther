@@ -188,4 +188,6 @@ public sealed record AppPreferences
     public bool HideCursor { get; init; } = false;
     /// <summary>Comma-separated custom vocabulary biasing dictation STT (names, jargon, product terms).</summary>
     public string DictationCustomWords { get; init; } = string.Empty;
+    /// <summary>Show spoken replies as a word-by-word caption at the bottom of the screen.</summary>
+    public bool CaptionsEnabled { get; init; } = false;
 }

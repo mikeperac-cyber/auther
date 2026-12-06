@@ -48,6 +48,7 @@ public sealed class WasapiAudioService : IAudioService
 
     public event EventHandler<float>? MicLevelChanged;
     public event EventHandler<bool>? SpeakingStateChanged;
+    public event EventHandler<string>? UtteranceStarted;
     public event EventHandler<string>? VoiceEngineStatusChanged;
 
     public string VoiceEngineStatus => _voiceEngineStatus;
@@ -358,6 +359,7 @@ public sealed class WasapiAudioService : IAudioService
         var ct = linked.Token;
 
         SpeakingStateChanged?.Invoke(this, true);
+        UtteranceStarted?.Invoke(this, item.Text);
         try
         {
             await PlayOrSpeakAsync(item.Text, item.Config, ct, synthTask);
@@ -504,6 +506,7 @@ public sealed class WasapiAudioService : IAudioService
         var ct = linked.Token;
 
         SpeakingStateChanged?.Invoke(this, true);
+        UtteranceStarted?.Invoke(this, text);
         try
         {
             await PlayOrSpeakAsync(text, config, ct,

@@ -2,9 +2,12 @@ using System.Diagnostics;
 using System.Numerics;
 using Auther.App.Shell;
 using Auther.Contracts;
+using Auther.Core.OneBrain;
 using Auther.Drawing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
@@ -93,7 +96,7 @@ public sealed partial class DrawingOverlayWindow : Window
         AppWindow.Show(false);
         if (!string.IsNullOrWhiteSpace(caption))
         {
-            CaptionText.Text = caption;
+            UpdateCaptionText(caption);
             CaptionPill.Visibility = Visibility.Visible;
         }
         else
@@ -102,6 +105,38 @@ public sealed partial class DrawingOverlayWindow : Window
         }
         RenderMarks();
         _needsRender = marks.Any(m => m.Progress < 1.0) || flash is not null;
+    }
+
+    private DispatcherQueueTimer? _captionTimer;
+    private static readonly SolidColorBrush SpokenBrush = new(Color.FromArgb(255, 0xF5, 0xF5, 0xF7));
+    private static readonly SolidColorBrush UpcomingBrush = new(Color.FromArgb(255, 0x8E, 0x8E, 0x93));
+
+    /// <summary>Spoken-reply captions light up word by word; other captions show as plain text.</summary>
+    private void UpdateCaptionText(string caption)
+    {
+        if (caption != _app.SpokenCaption)
+        {
+            _captionTimer?.Stop();
+            CaptionText.Text = caption;
+            return;
+        }
+        var words = caption.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var spoken = CaptionWordTimer.WordsSpokenAt(caption, DateTimeOffset.UtcNow - _app.SpokenCaptionAt, _app.OneBrain.AudioConfig.SpeechRate);
+        CaptionText.Inlines.Clear();
+        CaptionText.Inlines.Add(new Run { Text = string.Join(' ', words.Take(spoken)) + (spoken > 0 && spoken < words.Length ? " " : ""), Foreground = SpokenBrush });
+        CaptionText.Inlines.Add(new Run { Text = string.Join(' ', words.Skip(spoken)), Foreground = UpcomingBrush });
+        if (spoken >= words.Length) { _captionTimer?.Stop(); return; }
+        if (_captionTimer is null)
+        {
+            _captionTimer = DispatcherQueue.CreateTimer();
+            _captionTimer.Interval = TimeSpan.FromMilliseconds(50);
+            _captionTimer.Tick += (_, _) =>
+            {
+                if (_app.Overlay.CurrentLiveCaption is { } c) UpdateCaptionText(c);
+                else _captionTimer.Stop();
+            };
+        }
+        _captionTimer.Start();
     }
 
     private void OnRenderFrame(object? sender, object e)

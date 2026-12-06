@@ -52,6 +52,8 @@ public sealed class OneBrainSession
     private DateTimeOffset _lastGuideClickAt = DateTimeOffset.MinValue;
 
     public event EventHandler<string>? AssistantTextDelta;
+    /// <summary>Raised with each sentence as it starts playing aloud.</summary>
+    public event EventHandler<string>? SentenceSpeaking;
     public event EventHandler<ToolExecutionResult>? ToolExecuted;
     public event EventHandler<NotchActivityPhase>? PhaseChanged;
     public event EventHandler<ScreenReadingSnapshot>? ScreenReadCompleted;
@@ -119,6 +121,7 @@ public sealed class OneBrainSession
             ActiveGuideStep = e.Step;
             PhaseChanged?.Invoke(this, NotchActivityPhase.Guiding);
         };
+        _audio.UtteranceStarted += (_, sentence) => SentenceSpeaking?.Invoke(this, sentence);
         _tools.GuideTargetShown += (_, e) =>
         {
             ActiveGuideStep = e.Step;

@@ -413,6 +413,7 @@ public sealed class AgentsAndRoutinesTests
     {
         public event EventHandler<float>? MicLevelChanged { add { } remove { } }
         public event EventHandler<bool>? SpeakingStateChanged { add { } remove { } }
+        public event EventHandler<string>? UtteranceStarted { add { } remove { } }
         public event EventHandler<string>? VoiceEngineStatusChanged { add { } remove { } }
         public string VoiceEngineStatus => "Ready";
         public bool IsLocalNeuralReady => true;
