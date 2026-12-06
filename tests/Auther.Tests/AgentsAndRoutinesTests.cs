@@ -136,7 +136,7 @@ public sealed class AgentsAndRoutinesTests
 
             // Clicking a Chrome/Electron button with empty UIA falls back to OCR text bounds!
             var clickRes = await tools.ExecuteAsync(
-                new ToolCallRequest("c2", CanonicalTools.ClickUiElement, """{"target_name":"Publish"}"""),
+                new ToolCallRequest("c2", CanonicalTools.ClickUiElement, """{"target_name":"Publish Changes"}"""),
                 SafetyMode.VoiceAuto);
             Assert.True(clickRes.Success);
             Assert.Contains("via ocr", clickRes.Output);
@@ -175,6 +175,7 @@ public sealed class AgentsAndRoutinesTests
     {
         private static readonly DisplayInfo Primary = new("PRIMARY", 0, 0, 1920, 1080, 1.0, true);
         public DisplayInfo GetPrimaryDisplay() => Primary;
+        public DisplayInfo GetActiveDisplay() => Primary;
         public IReadOnlyList<DisplayInfo> GetDisplays() => [Primary];
         public Task<(string, int, int, DisplayInfo)> CaptureScreenAsync(int maxEdgePx = 1280, CancellationToken ct = default) =>
             Task.FromResult(("", 1280, 720, Primary));
@@ -205,8 +206,7 @@ public sealed class AgentsAndRoutinesTests
         public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) { }
         public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) { }
         public void Clear() { }
-        public void FlashClickTarget(NormalizedPoint p, string b = "left") { }
-        public void SetInteractiveRects(IReadOnlyList<PixelRect> r) { }
+        public void FlashClickTarget(NormalizedPoint p, string b = "left", DisplayInfo? d = null) { }
         public void SetLiveCaption(string? c) { }
         public void ApplyScrollDelta(ScreenScrollDelta d) { }
         public void Dispose() { }

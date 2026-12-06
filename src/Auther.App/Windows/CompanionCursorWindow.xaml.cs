@@ -46,7 +46,9 @@ public sealed partial class CompanionCursorWindow : Window
         _posX = mx + 20;
         _posY = my + 18;
 
-        var display = _app.Capture.GetPrimaryDisplay();
+        var displays = _app.Capture.GetDisplays();
+        var display = displays.FirstOrDefault(d => d.ContainsPixel((int)mx, (int)my))
+            ?? _app.Capture.GetPrimaryDisplay();
         var w = TransparentBackdrop.DipToPx(248, display.ScaleFactor);
         var h = TransparentBackdrop.DipToPx(50, display.ScaleFactor);
         AppWindow.MoveAndResize(new RectInt32((int)_posX, (int)_posY, w, h));
@@ -94,10 +96,9 @@ public sealed partial class CompanionCursorWindow : Window
         else AppWindow.Show(false);
     }
 
-    public void FlyToNormalizedTarget(NormalizedPoint target, string label, int holdMs = 1500)
+    public void FlyToNormalizedTarget(NormalizedPoint target, string label, int holdMs = 1500, DisplayInfo? display = null)
     {
-        var display = _app.Capture.GetPrimaryDisplay();
-        var px = CoordinateMath.NormToPixel(target, display);
+        var px = CoordinateMath.NormToPixel(target, display ?? _app.Capture.GetActiveDisplay());
         _overrideTargetX = px.X - 18;
         _overrideTargetY = px.Y - 18;
         _overrideUntil = DateTimeOffset.UtcNow.AddMilliseconds(holdMs);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Win32;
 using Auther.Contracts;
 using Auther.Core.Safety;
 using Auther.Core.Storage;
@@ -26,14 +27,14 @@ public sealed class DesktopToolExecutor
     private readonly IScreenReaderService? _screenReader;
 
     public event EventHandler<ApprovalRequest>? ApprovalRequested;
-    public event EventHandler<(string Action, string Title, string Markdown, bool Append)>? NotepadCommand;
+    public Func<string, string, string, bool, Task>? NotepadCommand { get; set; }
     public event EventHandler<Scene3D>? Scene3DRequested;
     public event EventHandler<SpawnAgentRequestInfo>? SpawnAgentRequested;
-    public event EventHandler<(NormalizedPoint Target, string Label)>? CursorActionRequested;
+    public event EventHandler<(NormalizedPoint Target, string Label, DisplayInfo Display)>? CursorActionRequested;
     public event EventHandler<(string Goal, GuideStep Step)>? GuideTaskRequested;
     public event EventHandler<GuideStepReport>? GuideStepReported;
     public event EventHandler<IReadOnlyList<string>>? FollowupsRequested;
-    public event EventHandler<(NormalizedPoint Target, string Label, int HoldMs)>? PinCursorRequested;
+    public event EventHandler<(NormalizedPoint Target, string Label, int HoldMs, DisplayInfo Display)>? PinCursorRequested;
 
     public DesktopToolExecutor(
         IScreenCaptureService capture,
@@ -104,7 +105,7 @@ public sealed class DesktopToolExecutor
             CanonicalTools.DragAndDrop => ExecuteDrag(request),
             CanonicalTools.OpenOrFocusApp => ExecuteOpenApp(request),
             CanonicalTools.SwitchScreenOrWindow => ExecuteSwitchWindow(request),
-            CanonicalTools.ManageNotepad => ExecuteNotepad(request),
+            CanonicalTools.ManageNotepad => await ExecuteNotepadAsync(request),
             CanonicalTools.GoogleSearch => ExecuteGoogleSearch(request),
             CanonicalTools.CreateFilesOrCode => ExecuteCreateFiles(request),
             CanonicalTools.CreateWindowsShortcut => ExecuteCreateShortcut(request),
@@ -157,10 +158,11 @@ public sealed class DesktopToolExecutor
                         W = Math.Max(40, match.Bounds.W),
                         H = Math.Max(22, match.Bounds.H),
                         Color = "#F5A623",
-                        Label = query
+                        Label = query,
+                        DisplayName = snap.Display.DeviceName
                     }
                 ], $"Found \"{query}\" on screen");
-                CursorActionRequested?.Invoke(this, (match.Bounds.Center, $"Found: {query}"));
+                CursorActionRequested?.Invoke(this, (match.Bounds.Center, $"Found: {query}", snap.Display));
                 return new ToolExecutionResult(req.CallId, req.ToolName, true,
                     $"Found \"{match.Text}\" at ({match.Bounds.Center.X:F0},{match.Bounds.Center.Y:F0}) [rect {match.Bounds.X:F0},{match.Bounds.Y:F0},{match.Bounds.W:F0}x{match.Bounds.H:F0}].");
             }
@@ -178,15 +180,16 @@ public sealed class DesktopToolExecutor
 
     private async Task<ToolExecutionResult> ExecuteDrawAsync(ToolCallRequest req, CancellationToken ct)
     {
-        var display = _capture.GetPrimaryDisplay();
-        var controls = _uia.GetInteractiveControls(display);
-
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
         string? caption = doc.RootElement.TryGetProperty("caption", out var cap) ? cap.GetString() : null;
 
-        async Task<List<DrawElement>> ParseElements(JsonElement arr)
+        async Task<(List<DrawElement> Elements, string? Error)> ParseElements(JsonElement arr)
         {
             var elements = new List<DrawElement>();
+            ScreenReadingSnapshot? snapshot = null;
+            IReadOnlyList<UiaElementInfo>? controls = null;
+            var needsPointSnap = new List<bool>();
+
             foreach (var item in arr.EnumerateArray())
             {
                 var typeStr = item.TryGetProperty("type", out var t) ? (t.GetString() ?? "pointer").ToLowerInvariant() : "pointer";
@@ -213,32 +216,34 @@ public sealed class DesktopToolExecutor
                 var y = ReadDouble(item, "y");
                 var w = ReadDouble(item, "w", 100);
                 var h = ReadDouble(item, "h", 60);
+                var targetText = item.TryGetProperty("target_text", out var tt) && tt.ValueKind == JsonValueKind.String
+                    ? tt.GetString()?.Trim()
+                    : null;
+                string? elementDisplayName = null;
 
-                // Optional OCR text targeting: resolve real screen location for target_text!
-                if (item.TryGetProperty("target_text", out var tt) && !string.IsNullOrWhiteSpace(tt.GetString()) && _screenReader is not null)
+                if (!string.IsNullOrWhiteSpace(targetText))
                 {
-                    var foundRect = await _screenReader.FindTextBoundsAsync(tt.GetString()!, ct);
-                    if (foundRect is { } r)
+                    if (_screenReader is null)
+                        return ([], $"draw_on_screen could not resolve label '{targetText}' because screen reading is unavailable.");
+
+                    snapshot ??= await _screenReader.ReadFreshScreenAsync(ct);
+                    var foundRect = WindowsScreenReaderService.MatchQueryInSnapshot(snapshot, targetText);
+                    if (foundRect is not { } r)
+                        return ([], $"draw_on_screen could not find label '{targetText}' in the current screen observation.");
+
+                    elementDisplayName = snapshot.Display.DeviceName;
+                    if (kind is DrawElementKind.Box or DrawElementKind.Wash or DrawElementKind.Highlight or DrawElementKind.Spotlight)
                     {
-                        if (kind is DrawElementKind.Box or DrawElementKind.Wash or DrawElementKind.Highlight or DrawElementKind.Spotlight)
-                        {
-                            x = r.X;
-                            y = r.Y;
-                            w = Math.Max(36, r.W);
-                            h = Math.Max(22, r.H);
-                        }
-                        else
-                        {
-                            x = r.Center.X;
-                            y = r.Center.Y;
-                        }
+                        x = r.X;
+                        y = r.Y;
+                        w = Math.Max(36, r.W);
+                        h = Math.Max(22, r.H);
                     }
-                }
-                else if (kind is DrawElementKind.Pointer or DrawElementKind.Circle or DrawElementKind.NumberBubble)
-                {
-                    var snapped = UiaSnapper.SnapPoint(new NormalizedPoint(x, y), controls);
-                    x = snapped.Point.X;
-                    y = snapped.Point.Y;
+                    else
+                    {
+                        x = r.Center.X;
+                        y = r.Center.Y;
+                    }
                 }
 
                 elements.Add(new DrawElement
@@ -256,10 +261,36 @@ public sealed class DesktopToolExecutor
                     Label = item.TryGetProperty("text", out var tx) ? tx.GetString()
                         : item.TryGetProperty("label", out var l) ? l.GetString() : null,
                     Color = item.TryGetProperty("color", out var c) ? c.GetString() ?? "#2563EB" : "#2563EB",
-                    FontSize = ReadDouble(item, "font_size", 22)
+                    FontSize = ReadDouble(item, "font_size", 22),
+                    DisplayName = elementDisplayName
                 });
+                needsPointSnap.Add(string.IsNullOrWhiteSpace(targetText)
+                    && kind is (DrawElementKind.Pointer or DrawElementKind.Circle or DrawElementKind.NumberBubble));
             }
-            return elements;
+
+            if (elements.Any(el => el.Kind != DrawElementKind.Clear && el.DisplayName is null))
+            {
+                // Bind every coordinate-based mark and its optional UIA snap to the same display as
+                // this group's OCR anchors. Deferring this until all labels are resolved keeps the
+                // result independent of whether coordinate elements occur before or after labels.
+                var groupDisplay = snapshot?.Display ?? _capture.GetActiveDisplay();
+                for (var i = 0; i < elements.Count; i++)
+                {
+                    var element = elements[i];
+                    if (element.Kind == DrawElementKind.Clear || element.DisplayName is not null) continue;
+
+                    if (needsPointSnap[i])
+                    {
+                        controls ??= _uia.GetInteractiveControls(groupDisplay);
+                        var snapped = UiaSnapper.SnapPoint(new NormalizedPoint(element.X, element.Y), controls);
+                        element = element with { X = snapped.Point.X, Y = snapped.Point.Y };
+                    }
+
+                    elements[i] = element with { DisplayName = groupDisplay.DeviceName };
+                }
+            }
+
+            return (elements, null);
         }
 
         // HeyClicky-style drawing program: ordered steps of { say, caption, elements, delay_ms }
@@ -272,12 +303,19 @@ public sealed class DesktopToolExecutor
                 ct.ThrowIfCancellationRequested();
                 var say = step.TryGetProperty("say", out var sy) ? sy.GetString() : null;
                 var stepCaption = step.TryGetProperty("caption", out var sc) ? sc.GetString() : caption;
-                var stepElements = step.TryGetProperty("elements", out var se) && se.ValueKind == JsonValueKind.Array
+                var (stepElements, parseError) = step.TryGetProperty("elements", out var se) && se.ValueKind == JsonValueKind.Array
                     ? await ParseElements(se)
-                    : [];
+                    : ([], null);
 
-                if (stepElements.Count > 0)
-                    _overlay.AppendElements(stepElements, stepCaption);
+                if (parseError is not null)
+                    return new ToolExecutionResult(req.CallId, req.ToolName, false, parseError);
+
+                if (stepElements.Any(el => el.Kind == DrawElementKind.Clear))
+                    _overlay.Clear();
+
+                var visibleElements = stepElements.Where(el => el.Kind != DrawElementKind.Clear).ToList();
+                if (visibleElements.Count > 0)
+                    _overlay.AppendElements(visibleElements, stepCaption);
                 else if (stepCaption is not null)
                     _overlay.SetLiveCaption(stepCaption);
 
@@ -296,51 +334,90 @@ public sealed class DesktopToolExecutor
             return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Played {played}-step drawing program.");
         }
 
-        var elements = doc.RootElement.TryGetProperty("elements", out var arr) && arr.ValueKind == JsonValueKind.Array
+        var (elements, error) = doc.RootElement.TryGetProperty("elements", out var arr) && arr.ValueKind == JsonValueKind.Array
             ? await ParseElements(arr)
-            : [];
+            : ([], null);
+        if (error is not null)
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, error);
+
         _overlay.ShowElements(elements, caption);
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Rendered {elements.Count} pen-stroke element(s).");
     }
 
     private async Task<ToolExecutionResult> ExecuteClickAsync(ToolCallRequest req, CancellationToken ct)
     {
-        var display = _capture.GetPrimaryDisplay();
-        var controls = _uia.GetInteractiveControls(display);
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var root = doc.RootElement;
         var button = root.TryGetProperty("button", out var b) ? b.GetString() ?? "left" : "left";
 
         NormalizedPoint target;
+        DisplayInfo display;
         var resolvedVia = "coords";
-        if (root.TryGetProperty("target_name", out var tn) && !string.IsNullOrWhiteSpace(tn.GetString()))
+        if (root.TryGetProperty("target_name", out var tn))
         {
-            var queryName = tn.GetString()!;
-            var found = UiaSnapper.FindControlByName(queryName, controls);
-            if (found is not null)
+            if (tn.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(tn.GetString()))
+                return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                    "A named click requires a non-empty target_name. The named target is authoritative; provide coordinates only when you intend a coordinate click.");
+
+            var queryName = tn.GetString()!.Trim();
+            display = _capture.GetActiveDisplay();
+            IReadOnlyList<UiaElementInfo> controls;
+            try { controls = _uia.GetInteractiveControls(display); }
+            catch { controls = []; }
+
+            if (UiaSnapper.TryFindUniqueControlByName(queryName, controls, out var found) && found is not null)
             {
                 target = found.Bounds.Center;
                 resolvedVia = "uia";
             }
-            else if (_screenReader is not null && await _screenReader.FindTextBoundsAsync(queryName, ct) is { } ocrRect)
+            else if (_screenReader is not null)
             {
+                ScreenReadingSnapshot snapshot;
+                try { snapshot = await _screenReader.ReadFreshScreenAsync(ct); }
+                catch (Exception ex)
+                {
+                    return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                        $"Could not read the screen to resolve target '{queryName}': {ex.Message}");
+                }
+
+                if (!WindowsScreenReaderService.TryMatchUniqueQueryInSnapshot(snapshot, queryName, out var ocrRect))
+                    return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                        $"Could not uniquely resolve named click target '{queryName}' to one whole OCR line in the current screen observation.");
+
                 target = ocrRect.Center;
+                display = snapshot.Display;
                 resolvedVia = "ocr";
             }
             else
             {
-                target = NormalizedPoint.Clamped(ReadDouble(root, "x", 500), ReadDouble(root, "y", 500));
+                return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                    $"Could not find named click target '{queryName}': UI Automation did not match it and screen OCR is unavailable.");
             }
         }
         else
         {
-            var raw = NormalizedPoint.Clamped(ReadDouble(root, "x", 500), ReadDouble(root, "y", 500));
+            if (!TryReadFiniteCoordinate(root, "x", out var x) || !TryReadFiniteCoordinate(root, "y", out var y))
+                return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                    "A coordinate click requires both x and y as finite numbers in the normalized 0–1000 range.");
+
+            display = _capture.GetActiveDisplay();
+            var raw = NormalizedPoint.Clamped(x, y);
+            IReadOnlyList<UiaElementInfo> controls;
+            try { controls = _uia.GetInteractiveControls(display); }
+            catch { controls = []; }
             target = UiaSnapper.SnapPoint(raw, controls).Point;
         }
 
-        _overlay.FlashClickTarget(target, button);
-        CursorActionRequested?.Invoke(this, (target, $"Clicking ({target.X:F0}, {target.Y:F0})"));
-        _input.ClickAt(target, display, button);
+        try { _input.ClickAt(target, display, button); }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                $"Click delivery failed at ({target.X:F0}, {target.Y:F0}) [{button}, via {resolvedVia}]: {ex.Message}");
+        }
+
+        // Success feedback only follows confirmed native input delivery.
+        _overlay.FlashClickTarget(target, button, display);
+        CursorActionRequested?.Invoke(this, (target, $"Clicked ({target.X:F0}, {target.Y:F0})", display));
         return new ToolExecutionResult(req.CallId, req.ToolName, true,
             $"Clicked ({target.X:F0}, {target.Y:F0}) [{button}, via {resolvedVia}]. {PostActionState()}");
     }
@@ -348,19 +425,27 @@ public sealed class DesktopToolExecutor
     private ToolExecutionResult ExecuteTypeOrHotkey(ToolCallRequest req)
     {
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
-        if (doc.RootElement.TryGetProperty("text", out var t) && !string.IsNullOrEmpty(t.GetString()))
+        var hasText = doc.RootElement.TryGetProperty("text", out var t) && !string.IsNullOrEmpty(t.GetString());
+        var hasKeys = doc.RootElement.TryGetProperty("keys", out var k) &&
+            k.ValueKind == JsonValueKind.Array && k.EnumerateArray().Any(e => !string.IsNullOrEmpty(e.GetString()));
+        if (hasText && hasKeys)
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                "type_text_or_hotkey accepts EITHER 'text' OR 'keys', not both — a hotkey after typing would submit a half-typed field. Retry with one.");
+        if (!hasText && !hasKeys)
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                "type_text_or_hotkey requires at least one of 'text' or 'keys'.");
+
+        if (hasText)
             _input.TypeText(t.GetString()!);
-        if (doc.RootElement.TryGetProperty("keys", out var k) && k.ValueKind == JsonValueKind.Array)
-        {
-            var keys = k.EnumerateArray().Select(e => e.GetString() ?? string.Empty).Where(s => s.Length > 0).ToList();
-            _input.SendHotkeys(keys);
-        }
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Input dispatched. {PostActionState()}");
+        else
+            _input.SendHotkeys(k.EnumerateArray().Select(e => e.GetString() ?? string.Empty).Where(s => s.Length > 0).ToList());
+        var did = hasText ? "typed text" : "sent hotkey";
+        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Dispatched: {did}. {PostActionState()}");
     }
 
     private ToolExecutionResult ExecuteDrag(ToolCallRequest req)
     {
-        var display = _capture.GetPrimaryDisplay();
+        var display = _capture.GetActiveDisplay();
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var from = NormalizedPoint.Clamped(ReadDouble(doc.RootElement, "from_x"), ReadDouble(doc.RootElement, "from_y"));
         var to = NormalizedPoint.Clamped(ReadDouble(doc.RootElement, "to_x"), ReadDouble(doc.RootElement, "to_y"));
@@ -386,24 +471,91 @@ public sealed class DesktopToolExecutor
         return new ToolExecutionResult(req.CallId, req.ToolName, ok, ok ? $"Switched ({mode})." : "Switch failed.");
     }
 
-    private ToolExecutionResult ExecuteNotepad(ToolCallRequest req)
+    private async Task<ToolExecutionResult> ExecuteNotepadAsync(ToolCallRequest req)
     {
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var action = doc.RootElement.TryGetProperty("action", out var a) ? a.GetString() ?? "open" : "open";
         var title = doc.RootElement.TryGetProperty("title", out var t) ? t.GetString() ?? "Ink Note" : "Ink Note";
         var md = doc.RootElement.TryGetProperty("markdown_content", out var m) ? m.GetString() ?? string.Empty : string.Empty;
-        var append = doc.RootElement.TryGetProperty("append", out var ap) && ap.ValueKind == JsonValueKind.True;
-        NotepadCommand?.Invoke(this, (action, title, md, append));
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Ink Note '{title}' ({action}).");
+        var append = (doc.RootElement.TryGetProperty("append", out var ap) && ap.ValueKind == JsonValueKind.True)
+            || action.Equals("append", StringComparison.OrdinalIgnoreCase);
+        var handler = NotepadCommand;
+        if (handler is null)
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                "Ink Note could not be updated because its window handler is not connected.");
+
+        try
+        {
+            await handler(action, title, md, append);
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Ink Note '{title}' ({action}).");
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                $"Ink Note '{title}' ({action}) failed: {ex.Message}");
+        }
     }
 
     private ToolExecutionResult ExecuteGoogleSearch(ToolCallRequest req)
     {
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var query = doc.RootElement.TryGetProperty("query", out var q) ? q.GetString() ?? string.Empty : string.Empty;
+        var wantsChrome = !doc.RootElement.TryGetProperty("open_in_chrome", out var oc)
+            || oc.ValueKind != JsonValueKind.False;
         var url = "https://www.google.com/search?q=" + Uri.EscapeDataString(query);
+        if (wantsChrome && TryLaunchChrome(url))
+            return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Opened Chrome search for '{query}'.");
         Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Opened search for '{query}'.");
+        return new ToolExecutionResult(req.CallId, req.ToolName, true,
+            wantsChrome
+                ? $"Opened search for '{query}' in the default browser (Chrome not found)."
+                : $"Opened search for '{query}'.");
+    }
+
+    /// <summary>Locates chrome.exe via App Paths registry and standard install dirs, then launches it with the URL.</summary>
+    private static bool TryLaunchChrome(string url)
+    {
+        foreach (var candidate in ChromeCandidates())
+        {
+            try
+            {
+                if (File.Exists(candidate))
+                {
+                    Process.Start(new ProcessStartInfo(candidate, $"\"{url}\"") { UseShellExecute = false });
+                    return true;
+                }
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    private static IEnumerable<string> ChromeCandidates()
+    {
+        foreach (var root in new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        })
+        {
+            if (!string.IsNullOrWhiteSpace(root))
+                yield return Path.Combine(root, @"Google\Chrome\Application\chrome.exe");
+        }
+        var appPaths = ReadChromeAppPath(Registry.LocalMachine)
+            ?? ReadChromeAppPath(Registry.CurrentUser);
+        if (!string.IsNullOrWhiteSpace(appPaths))
+            yield return appPaths;
+    }
+
+    private static string? ReadChromeAppPath(RegistryKey hive)
+    {
+        try
+        {
+            using var key = hive.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe");
+            return key?.GetValue(null) as string;
+        }
+        catch { return null; }
     }
 
     private ToolExecutionResult ExecuteGuideTask(ToolCallRequest req)
@@ -420,7 +572,7 @@ public sealed class DesktopToolExecutor
         // Spotlight the step target on the overlay when one was provided.
         if (step.Target is { } target)
         {
-            var display = _capture.GetPrimaryDisplay();
+            var display = _capture.GetActiveDisplay();
             var controls = _uia.GetInteractiveControls(display);
             var snapped = UiaSnapper.SnapPoint(target, controls);
             _overlay.ShowElements(
@@ -432,10 +584,11 @@ public sealed class DesktopToolExecutor
                     Y = snapped.Point.Y,
                     Radius = 42,
                     Color = "#F5A623",
-                    Label = step.TargetLabel ?? step.Instruction
+                    Label = step.TargetLabel ?? step.Instruction,
+                    DisplayName = display.DeviceName
                 }
             ], step.Instruction);
-            CursorActionRequested?.Invoke(this, (snapped.Point, step.TargetLabel ?? step.Instruction));
+            CursorActionRequested?.Invoke(this, (snapped.Point, step.TargetLabel ?? step.Instruction, display));
         }
 
         return new ToolExecutionResult(req.CallId, req.ToolName, true,
@@ -496,7 +649,8 @@ public sealed class DesktopToolExecutor
         catch (Exception ex) { return new ToolExecutionResult(req.CallId, req.ToolName, false, $"Invalid project_dir: {ex.Message}"); }
         Directory.CreateDirectory(rootFull);
 
-        var written = new List<string>();
+        // Validate every path before writing anything so a bad entry can't leave a partial write.
+        var pending = new List<(string Rel, string Content, string Full)>();
         if (doc.RootElement.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
         {
             foreach (var f in files.EnumerateArray())
@@ -506,12 +660,18 @@ public sealed class DesktopToolExecutor
                 if (!SafetyPath.TryResolveContained(rootFull, rel, out var full))
                 {
                     return new ToolExecutionResult(req.CallId, req.ToolName, false,
-                        $"Refused to write '{rel}': path escapes project_dir '{rootFull}'.");
+                        $"Refused to write '{rel}': path escapes project_dir '{rootFull}'. No files were written.");
                 }
-                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                File.WriteAllText(full, content);
-                written.Add(full);
+                pending.Add((rel, content, full));
             }
+        }
+
+        var written = new List<string>();
+        foreach (var (_, content, full) in pending)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, content);
+            written.Add(full);
         }
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Wrote {written.Count} file(s): {string.Join(", ", written)}");
     }
@@ -520,9 +680,17 @@ public sealed class DesktopToolExecutor
     {
         using var doc = JsonDocument.Parse(req.ArgumentsJson);
         var name = doc.RootElement.TryGetProperty("name", out var n) ? n.GetString() ?? "AutherShortcut" : "AutherShortcut";
+        name = Path.GetFileName(name.Trim());
+        if (string.IsNullOrWhiteSpace(name)) name = "AutherShortcut";
         var target = doc.RootElement.TryGetProperty("target", out var t) ? t.GetString() ?? string.Empty : string.Empty;
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        var urlFile = Path.Combine(desktop, $"{name}.url");
+        if (string.IsNullOrWhiteSpace(target))
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, "create_windows_shortcut requires a non-empty 'target'.");
+        var location = doc.RootElement.TryGetProperty("location", out var loc) ? loc.GetString() ?? "desktop" : "desktop";
+        var dir = location.Equals("start_menu", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs")
+            : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        Directory.CreateDirectory(dir);
+        var urlFile = Path.Combine(dir, $"{name}.url");
         File.WriteAllText(urlFile, $"[InternetShortcut]\r\nURL={target}\r\n");
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Created shortcut at {urlFile}.");
     }
@@ -567,7 +735,23 @@ public sealed class DesktopToolExecutor
         var op = doc.RootElement.TryGetProperty("operation", out var o) ? o.GetString() ?? "snapshot" : "snapshot";
         var payload = doc.RootElement.TryGetProperty("payload", out var p) ? p.GetRawText() : req.ArgumentsJson;
         var output = await _browser.ExecuteAsync(op, payload, ct);
-        return new ToolExecutionResult(req.CallId, req.ToolName, true, output);
+
+        // The bridge reports failures as JSON {"ok":false,"error":"..."}; don't claim success on those.
+        var ok = true;
+        string? error = null;
+        try
+        {
+            using var outDoc = JsonDocument.Parse(output);
+            if (outDoc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
+            {
+                ok = false;
+                error = outDoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : null;
+            }
+        }
+        catch { /* non-JSON output is treated as a successful text result */ }
+
+        return new ToolExecutionResult(req.CallId, req.ToolName, ok,
+            ok ? output : $"Browser '{op}' failed{(string.IsNullOrWhiteSpace(error) ? "." : $": {error}")}");
     }
 
     private ToolExecutionResult ExecuteSuggestFollowups(ToolCallRequest req)
@@ -605,7 +789,8 @@ public sealed class DesktopToolExecutor
                 return new ToolExecutionResult(req.CallId, req.ToolName, false, "pin_cursor requires x and y (0-1000).");
             var label = doc.RootElement.TryGetProperty("label", out var l) ? l.GetString() ?? "Pinned" : "Pinned";
             var holdMs = (int)Math.Clamp(ReadDouble(doc.RootElement, "hold_ms", 30000), 1000, 300000);
-            PinCursorRequested?.Invoke(this, (new NormalizedPoint(CoordinateMath.ClampNorm(x), CoordinateMath.ClampNorm(y)), label, holdMs));
+            var pinDisplay = _capture.GetActiveDisplay();
+            PinCursorRequested?.Invoke(this, (new NormalizedPoint(CoordinateMath.ClampNorm(x), CoordinateMath.ClampNorm(y)), label, holdMs, pinDisplay));
             return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Cursor pinned at ({x:F0},{y:F0}) for {holdMs / 1000}s.");
         }
         catch (Exception ex)
@@ -624,7 +809,7 @@ public sealed class DesktopToolExecutor
             if (direction is not ("up" or "down"))
                 return new ToolExecutionResult(req.CallId, req.ToolName, false, "scroll_screen direction must be 'up' or 'down'.");
             var notches = (int)Math.Clamp(ReadDouble(root, "amount", 3), 1, 50);
-            var display = _capture.GetPrimaryDisplay();
+            var display = _capture.GetActiveDisplay();
             NormalizedPoint? hoverAt = null;
             if (root.TryGetProperty("x", out _) || root.TryGetProperty("y", out _))
             {
@@ -632,7 +817,7 @@ public sealed class DesktopToolExecutor
                 hoverAt = UiaSnapper.SnapPoint(raw, _uia.GetInteractiveControls(display)).Point;
             }
             _input.Scroll(display, hoverAt, direction, notches);
-            CursorActionRequested?.Invoke(this, (hoverAt ?? new NormalizedPoint(500, 500), $"Scrolled {direction}"));
+            CursorActionRequested?.Invoke(this, (hoverAt ?? new NormalizedPoint(500, 500), $"Scrolled {direction}", display));
             return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Scrolled {direction} {notches} notch(es). {PostActionState()}");
         }
         catch (Exception ex)
@@ -668,4 +853,13 @@ public sealed class DesktopToolExecutor
 
     private static double ReadDouble(JsonElement el, string prop, double fallback = 0) =>
         el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : fallback;
+
+    private static bool TryReadFiniteCoordinate(JsonElement el, string prop, out double value)
+    {
+        value = 0;
+        return el.TryGetProperty(prop, out var element) &&
+            element.ValueKind == JsonValueKind.Number &&
+            element.TryGetDouble(out value) &&
+            double.IsFinite(value);
+    }
 }

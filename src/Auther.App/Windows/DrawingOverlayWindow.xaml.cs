@@ -14,12 +14,17 @@ using Windows.UI;
 namespace Auther.App.Windows;
 
 /// <summary>
-/// VSync-locked full-desktop click-through transparent WinUI 3 overlay window that animates
-/// hand-drawn pen strokes smoothly and drops to 0% CPU once strokes finish settling.
+/// VSync-locked click-through transparent WinUI 3 overlay window spanning the full virtual
+/// desktop (all monitors). Animates hand-drawn pen strokes smoothly and drops to 0% CPU once
+/// strokes finish settling. Each mark is rendered on the display it was created on via its
+/// normalized 0-1000 coordinates.
 /// </summary>
 public sealed partial class DrawingOverlayWindow : Window
 {
     private readonly App _app;
+    private readonly List<DisplayInfo> _displays;
+    private readonly int _unionMinX;
+    private readonly int _unionMinY;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastTimeSec;
     private bool _hasContent;
@@ -31,8 +36,15 @@ public sealed partial class DrawingOverlayWindow : Window
         InitializeComponent();
 
         TransparentBackdrop.MakeBorderlessTransparent(this, clickThrough: true);
-        var display = _app.Capture.GetPrimaryDisplay();
-        AppWindow.MoveAndResize(new RectInt32(display.OriginX, display.OriginY, display.WidthPx, display.HeightPx));
+        _displays = _app.Capture.GetDisplays().ToList();
+        if (_displays.Count == 0)
+            _displays.Add(_app.Capture.GetPrimaryDisplay());
+
+        _unionMinX = _displays.Min(d => d.OriginX);
+        _unionMinY = _displays.Min(d => d.OriginY);
+        var maxX = _displays.Max(d => d.OriginX + d.WidthPx);
+        var maxY = _displays.Max(d => d.OriginY + d.HeightPx);
+        AppWindow.MoveAndResize(new RectInt32(_unionMinX, _unionMinY, maxX - _unionMinX, maxY - _unionMinY));
 
         _app.Overlay.FrameUpdated += (_, _) => DispatcherQueue.TryEnqueue(SyncVisibilityAndMarkDirty);
 
@@ -43,11 +55,25 @@ public sealed partial class DrawingOverlayWindow : Window
         AppWindow.Hide();
     }
 
+    private DisplayInfo ResolveDisplay(string? displayName)
+    {
+        if (!string.IsNullOrEmpty(displayName))
+        {
+            var match = _displays.FirstOrDefault(d =>
+                string.Equals(d.DeviceName, displayName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) return match;
+        }
+        return _app.Capture.GetActiveDisplay();
+    }
+
+    private DisplayInfo ResolveDisplay(DrawElement el) => ResolveDisplay(el.DisplayName);
+
     private void SyncVisibilityAndMarkDirty()
     {
         var marks = _app.Overlay.CurrentMarks;
         var caption = _app.Overlay.CurrentLiveCaption;
-        var nowHasContent = marks.Count > 0 || !string.IsNullOrWhiteSpace(caption);
+        var flash = _app.Overlay.CurrentFlash;
+        var nowHasContent = marks.Count > 0 || !string.IsNullOrWhiteSpace(caption) || flash is not null;
         _hasContent = nowHasContent;
         _needsRender = true;
 
@@ -72,7 +98,7 @@ public sealed partial class DrawingOverlayWindow : Window
             CaptionPill.Visibility = Visibility.Collapsed;
         }
         RenderMarks();
-        _needsRender = marks.Any(m => m.Progress < 1.0);
+        _needsRender = marks.Any(m => m.Progress < 1.0) || flash is not null;
     }
 
     private void OnRenderFrame(object? sender, object e)
@@ -85,31 +111,38 @@ public sealed partial class DrawingOverlayWindow : Window
 
         _app.Overlay.Tick(dt);
         RenderMarks();
-        _needsRender = _app.Overlay.CurrentMarks.Any(m => m.Progress < 1.0);
+        _needsRender = _app.Overlay.CurrentMarks.Any(m => m.Progress < 1.0) || _app.Overlay.CurrentFlash is not null;
     }
 
     private void RenderMarks()
     {
         InkCanvas.Children.Clear();
-        var display = _app.Capture.GetPrimaryDisplay();
-        var scale = Math.Max(1.0, display.ScaleFactor);
         var marks = _app.Overlay.CurrentMarks;
 
         foreach (var mark in marks)
         {
             var el = mark.Element;
+            var display = ResolveDisplay(el);
+            var scale = Math.Max(1.0, display.ScaleFactor);
+            var oxDip = (display.OriginX - _unionMinX) / scale;
+            var oyDip = (display.OriginY - _unionMinY) / scale;
+            var wDip = display.WidthPx / scale;
+            var hDip = display.HeightPx / scale;
+
+            double ToX(double norm) => oxDip + (CoordinateMath.ClampNorm(norm) / 1000.0) * wDip;
+            double ToY(double norm) => oyDip + (CoordinateMath.ClampNorm(norm) / 1000.0) * hDip;
+
             var col = ParseHex(el.Color, (byte)Math.Clamp(mark.Opacity * 255.0, 0, 255));
             var strokeBrush = new SolidColorBrush(col);
 
             // Spotlights dim everything beneath them: four slabs around a clear hole (rendered first).
             if (el.Kind == DrawElementKind.Spotlight)
             {
-                var sx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
-                var sy = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
-                var sw = Math.Max(30.0, (el.W / 1000.0) * (display.WidthPx / scale));
-                var sh = Math.Max(30.0, (el.H / 1000.0) * (display.HeightPx / scale));
+                var sx = ToX(el.X);
+                var sy = ToY(el.Y);
+                var sw = Math.Max(30.0, (el.W / 1000.0) * wDip);
+                var sh = Math.Max(30.0, (el.H / 1000.0) * hDip);
                 var dim = new SolidColorBrush(Color.FromArgb((byte)(mark.Opacity * 140), 8, 8, 12));
-                var dw = display.WidthPx / scale; var dh = display.HeightPx / scale;
                 void DimSlab(double x, double y, double w, double h)
                 {
                     if (w <= 0 || h <= 0) return;
@@ -117,20 +150,20 @@ public sealed partial class DrawingOverlayWindow : Window
                     Canvas.SetLeft(slab, x); Canvas.SetTop(slab, y);
                     InkCanvas.Children.Add(slab);
                 }
-                DimSlab(0, 0, dw, Math.Max(0, sy - 5));
-                DimSlab(0, sy + sh + 5, dw, Math.Max(0, dh - (sy + sh + 5)));
-                DimSlab(0, Math.Max(0, sy - 5), Math.Max(0, sx - 5), sh + 10);
-                DimSlab(sx + sw + 5, Math.Max(0, sy - 5), Math.Max(0, dw - (sx + sw + 5)), sh + 10);
+                DimSlab(oxDip, oyDip, wDip, Math.Max(0, sy - 5 - oyDip));
+                DimSlab(oxDip, sy + sh + 5, wDip, Math.Max(0, oyDip + hDip - (sy + sh + 5)));
+                DimSlab(oxDip, Math.Max(oyDip, sy - 5), Math.Max(0, sx - 5 - oxDip), sh + 10);
+                DimSlab(sx + sw + 5, Math.Max(oyDip, sy - 5), Math.Max(0, oxDip + wDip - (sx + sw + 5)), sh + 10);
                 continue;
             }
 
             // Translucent highlighter wash.
             if (el.Kind == DrawElementKind.Wash)
             {
-                var wx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
-                var wy = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
-                var ww = Math.Max(24.0, (el.W / 1000.0) * (display.WidthPx / scale));
-                var wh = Math.Max(16.0, (el.H / 1000.0) * (display.HeightPx / scale));
+                var wx = ToX(el.X);
+                var wy = ToY(el.Y);
+                var ww = Math.Max(24.0, (el.W / 1000.0) * wDip);
+                var wh = Math.Max(16.0, (el.H / 1000.0) * hDip);
                 var wash = new Border
                 {
                     Width = ww, Height = wh,
@@ -146,9 +179,9 @@ public sealed partial class DrawingOverlayWindow : Window
             if (el.Kind == DrawElementKind.Text)
             {
                 if (string.IsNullOrWhiteSpace(el.Label)) continue;
-                var tx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
-                var ty = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
-                var fs = Math.Clamp(el.FontSize * (display.HeightPx / scale) / 1080.0, 11, 64);
+                var tx = ToX(el.X);
+                var ty = ToY(el.Y);
+                var fs = Math.Clamp(el.FontSize * hDip / 1080.0, 11, 64);
                 var tb = new TextBlock
                 {
                     Text = el.Label,
@@ -174,9 +207,9 @@ public sealed partial class DrawingOverlayWindow : Window
             // Numbered step badge: wobbly circle + centered digit.
             if (el.Kind == DrawElementKind.NumberBubble)
             {
-                var nx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale);
-                var ny = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale);
-                var nr = Math.Max(14.0, Math.Clamp(el.FontSize * (display.HeightPx / scale) / 1080.0, 14, 60) * 0.95);
+                var nx = ToX(el.X);
+                var ny = ToY(el.Y);
+                var nr = Math.Max(14.0, Math.Clamp(el.FontSize * hDip / 1080.0, 14, 60) * 0.95);
                 var circle = ScreenPenMath.BuildWobblyCircle((float)nx, (float)ny, (float)nr, 36, el.Id.GetHashCode());
                 var nbPoly = new Polyline
                 {
@@ -188,7 +221,7 @@ public sealed partial class DrawingOverlayWindow : Window
                 foreach (var p in circle) nbPoly.Points.Add(new Point(p.X, p.Y));
                 InkCanvas.Children.Add(nbPoly);
                 var digit = string.IsNullOrWhiteSpace(el.Label) ? "1" : el.Label;
-                var fs2 = Math.Clamp(el.FontSize * (display.HeightPx / scale) / 1080.0, 12, 56);
+                var fs2 = Math.Clamp(el.FontSize * hDip / 1080.0, 12, 56);
                 var numTb = new TextBlock
                 {
                     Text = digit, Foreground = strokeBrush,
@@ -205,10 +238,10 @@ public sealed partial class DrawingOverlayWindow : Window
             // Dedicated translucent Reading Spotlight bar for OCR reading & text highlights
             if (el.Kind == DrawElementKind.Highlight)
             {
-                var hx = (CoordinateMath.ClampNorm(el.X) / 1000.0) * (display.WidthPx / scale) + (mark.OffsetX / scale);
-                var hy = (CoordinateMath.ClampNorm(el.Y) / 1000.0) * (display.HeightPx / scale) + (mark.OffsetY / scale);
-                var hw = Math.Max(36.0, (el.W / 1000.0) * (display.WidthPx / scale));
-                var hh = Math.Max(22.0, (el.H / 1000.0) * (display.HeightPx / scale));
+                var hx = ToX(el.X) + (mark.OffsetX / scale);
+                var hy = ToY(el.Y) + (mark.OffsetY / scale);
+                var hw = Math.Max(36.0, (el.W / 1000.0) * wDip);
+                var hh = Math.Max(22.0, (el.H / 1000.0) * hDip);
                 var eased = ScreenPenMath.EaseOutCubic(mark.Progress);
                 var animW = Math.Max(14.0, hw * eased);
 
@@ -221,13 +254,13 @@ public sealed partial class DrawingOverlayWindow : Window
                     BorderBrush = new SolidColorBrush(Color.FromArgb((byte)(mark.Opacity * 210), col.R, col.G, col.B)),
                     BorderThickness = new Thickness(3, 1, 1, 1)
                 };
-                Canvas.SetLeft(band, Math.Max(0, hx - 6));
-                Canvas.SetTop(band, Math.Max(0, hy - 4));
+                Canvas.SetLeft(band, Math.Max(oxDip, hx - 6));
+                Canvas.SetTop(band, Math.Max(oyDip, hy - 4));
                 InkCanvas.Children.Add(band);
 
                 _app.CompanionCursor?.TrackScreenPixel(
-                    display.OriginX + (hx + animW + 10) * scale,
-                    display.OriginY + (hy + hh * 0.5) * scale,
+                    display.OriginX + (hx - oxDip) * scale,
+                    display.OriginY + (hy - oyDip) * scale,
                     "Reading…");
 
                 if (!string.IsNullOrWhiteSpace(el.Label))
@@ -247,14 +280,14 @@ public sealed partial class DrawingOverlayWindow : Window
                             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
                         }
                     };
-                    Canvas.SetLeft(tag, Math.Max(10, hx));
-                    Canvas.SetTop(tag, Math.Max(10, hy - 30));
+                    Canvas.SetLeft(tag, Math.Max(oxDip + 10, hx));
+                    Canvas.SetTop(tag, Math.Max(oyDip + 10, hy - 30));
                     InkCanvas.Children.Add(tag);
                 }
                 continue;
             }
 
-            var pts = BuildDipPath(el, display, scale, (float)(mark.OffsetX / scale), (float)(mark.OffsetY / scale));
+            var pts = BuildDipPath(el, display, scale, (float)(mark.OffsetX / scale), (float)(mark.OffsetY / scale), (float)oxDip, (float)oyDip);
             var (visible, nib) = ScreenPenMath.EvaluateStroke(pts, mark.Progress);
             if (visible.Count >= 2)
             {
@@ -287,8 +320,8 @@ public sealed partial class DrawingOverlayWindow : Window
                 InkCanvas.Children.Add(nibDot);
 
                 _app.CompanionCursor?.TrackScreenPixel(
-                    display.OriginX + nib.ScreenX * scale,
-                    display.OriginY + nib.ScreenY * scale,
+                    display.OriginX + (nib.ScreenX - oxDip) * scale,
+                    display.OriginY + (nib.ScreenY - oyDip) * scale,
                     "Drawing…");
             }
 
@@ -310,17 +343,52 @@ public sealed partial class DrawingOverlayWindow : Window
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
                     }
                 };
-                Canvas.SetLeft(pill, Math.Max(10, anchor.X));
-                Canvas.SetTop(pill, Math.Max(10, anchor.Y - 34));
+                Canvas.SetLeft(pill, Math.Max(oxDip + 10, anchor.X));
+                Canvas.SetTop(pill, Math.Max(oyDip + 10, anchor.Y - 34));
                 InkCanvas.Children.Add(pill);
             }
         }
+
+        // Click-target flash ring (fires on every dispatched click).
+        if (_app.Overlay.CurrentFlash is { } flash)
+        {
+            var fd = ResolveDisplay(flash.DisplayName);
+            var fscale = Math.Max(1.0, fd.ScaleFactor);
+            var fox = (fd.OriginX - _unionMinX) / fscale;
+            var foy = (fd.OriginY - _unionMinY) / fscale;
+            var fx = fox + (CoordinateMath.ClampNorm(flash.Point.X) / 1000.0) * (fd.WidthPx / fscale);
+            var fy = foy + (CoordinateMath.ClampNorm(flash.Point.Y) / 1000.0) * (fd.HeightPx / fscale);
+            var ringColor = flash.Button == "right"
+                ? Color.FromArgb(255, 255, 170, 60)
+                : Color.FromArgb(255, 80, 200, 120);
+            var ring = new Ellipse
+            {
+                Width = 34, Height = 34,
+                Stroke = new SolidColorBrush(ringColor),
+                StrokeThickness = 3,
+                IsHitTestVisible = false,
+                Opacity = 0.9
+            };
+            Canvas.SetLeft(ring, fx - 17);
+            Canvas.SetTop(ring, fy - 17);
+            InkCanvas.Children.Add(ring);
+            var dot = new Ellipse
+            {
+                Width = 8, Height = 8,
+                Fill = new SolidColorBrush(ringColor),
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(dot, fx - 4);
+            Canvas.SetTop(dot, fy - 4);
+            InkCanvas.Children.Add(dot);
+        }
     }
 
-    private static IReadOnlyList<Vector2> BuildDipPath(DrawElement el, DisplayInfo display, double scale, float ox, float oy)
+    private static IReadOnlyList<Vector2> BuildDipPath(
+        DrawElement el, DisplayInfo display, double scale, float ox, float oy, float originDipX, float originDipY)
     {
-        float ToDipX(double normX) => (float)((CoordinateMath.ClampNorm(normX) / 1000.0) * (display.WidthPx / scale)) + ox;
-        float ToDipY(double normY) => (float)((CoordinateMath.ClampNorm(normY) / 1000.0) * (display.HeightPx / scale)) + oy;
+        float ToDipX(double normX) => (float)((CoordinateMath.ClampNorm(normX) / 1000.0) * (display.WidthPx / scale)) + ox + originDipX;
+        float ToDipY(double normY) => (float)((CoordinateMath.ClampNorm(normY) / 1000.0) * (display.HeightPx / scale)) + oy + originDipY;
 
         switch (el.Kind)
         {

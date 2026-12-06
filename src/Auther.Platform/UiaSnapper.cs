@@ -50,4 +50,53 @@ public static class UiaSnapper
             ?? controls.FirstOrDefault(c => c.IsEnabled && c.Name.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
             ?? controls.FirstOrDefault(c => c.IsEnabled && c.AutomationId.Contains(trimmed, StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>
+    /// Resolves click names only when a single enabled control has an exact name or a unique
+    /// whole-phrase name match. The permissive first-match helper remains for non-click behavior.
+    /// </summary>
+    public static bool TryFindUniqueControlByName(
+        string query,
+        IReadOnlyList<UiaElementInfo> controls,
+        out UiaElementInfo? match)
+    {
+        match = null;
+        var normalizedQuery = NormalizeMatchText(query);
+        if (normalizedQuery.Length == 0 || controls.Count == 0) return false;
+
+        var enabled = controls.Where(control => control.IsEnabled && !string.IsNullOrWhiteSpace(control.Name)).ToArray();
+        var exact = enabled.Where(control => string.Equals(
+            NormalizeMatchText(control.Name), normalizedQuery, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (exact.Length == 1)
+        {
+            match = exact[0];
+            return true;
+        }
+        if (exact.Length > 1) return false;
+
+        var phraseMatches = enabled.Where(control => ContainsWholePhrase(
+            NormalizeMatchText(control.Name), normalizedQuery)).ToArray();
+        if (phraseMatches.Length != 1) return false;
+
+        match = phraseMatches[0];
+        return true;
+    }
+
+    internal static string NormalizeMatchText(string? text) =>
+        string.Join(' ', (text ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    internal static bool ContainsWholePhrase(string text, string phrase)
+    {
+        if (phrase.Length == 0) return false;
+        var start = 0;
+        while ((start = text.IndexOf(phrase, start, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var beforeIsBoundary = start == 0 || !char.IsLetterOrDigit(text[start - 1]);
+            var after = start + phrase.Length;
+            var afterIsBoundary = after == text.Length || !char.IsLetterOrDigit(text[after]);
+            if (beforeIsBoundary && afterIsBoundary) return true;
+            start++;
+        }
+        return false;
+    }
 }

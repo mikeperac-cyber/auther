@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,25 +18,22 @@ public sealed class Win32InputService : IInputService
     public void ClickAt(NormalizedPoint norm, DisplayInfo display, string button = "left")
     {
         var pt = CoordinateMath.NormToPixel(norm, display);
-        SetCursorPos(pt.X, pt.Y);
+        if (!SetCursorPos(pt.X, pt.Y))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SetCursorPos failed before click delivery.");
         Thread.Sleep(15);
 
         switch (button.ToLowerInvariant())
         {
             case "right":
-                SendMouseEvent(MOUSEEVENTF_RIGHTDOWN);
-                SendMouseEvent(MOUSEEVENTF_RIGHTUP);
+                SendMouseClick(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
                 break;
             case "double":
-                SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-                SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                SendMouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
                 Thread.Sleep(55);
-                SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-                SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                SendMouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
                 break;
             default:
-                SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-                SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                SendMouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
                 break;
         }
     }
@@ -47,14 +45,14 @@ public sealed class Win32InputService : IInputService
         SetCursorPos(p0.X, p0.Y);
         Thread.Sleep(25);
         SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-        const int steps = 16;
+        const int steps = 12;
         for (var i = 1; i <= steps; i++)
         {
             var t = i / (double)steps;
             var ix = (int)Math.Round(p0.X + (p1.X - p0.X) * t);
             var iy = (int)Math.Round(p0.Y + (p1.Y - p0.Y) * t);
             SetCursorPos(ix, iy);
-            Thread.Sleep(10);
+            Thread.Sleep(8);
         }
         SendMouseEvent(MOUSEEVENTF_LEFTUP);
     }
@@ -180,6 +178,57 @@ public sealed class Win32InputService : IInputService
         return SetForegroundWindow(matched);
     }
 
+    private static void SendMouseClick(uint downFlag, uint upFlag)
+    {
+        var inputs = new[]
+        {
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new InputUnion { mi = new MOUSEINPUT { dwFlags = downFlag } }
+            },
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new InputUnion { mi = new MOUSEINPUT { dwFlags = upFlag } }
+            }
+        };
+        var inserted = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        EnsureClickPairInserted(inserted, (uint)inputs.Length, upFlag, SendMouseReleaseOnly,
+            Marshal.GetLastWin32Error());
+    }
+
+    internal static void EnsureClickPairInserted(
+        uint inserted,
+        uint requested,
+        uint releaseFlag,
+        Func<uint, bool> releaseOnly,
+        int nativeError)
+    {
+        if (inserted == requested) return;
+
+        // SendInput can insert the down event but reject the up event. Best-effort release only
+        // that button; never replay the click pair because its first event may already have acted.
+        if (requested == 2 && inserted == 1)
+        {
+            try { releaseOnly(releaseFlag); }
+            catch { /* Preserve the original partial-delivery failure. */ }
+        }
+
+        throw new Win32Exception(nativeError,
+            $"SendInput inserted {inserted} of {requested} mouse events; the click was not retried.");
+    }
+
+    private static bool SendMouseReleaseOnly(uint releaseFlag)
+    {
+        var input = new INPUT
+        {
+            type = INPUT_MOUSE,
+            u = new InputUnion { mi = new MOUSEINPUT { dwFlags = releaseFlag } }
+        };
+        return SendInput(1, [input], Marshal.SizeOf<INPUT>()) == 1;
+    }
+
     private static void SendMouseEvent(uint flags)
     {
         var input = new INPUT
@@ -254,7 +303,7 @@ public sealed class Win32InputService : IInputService
         public nint dwExtraInfo;
     }
 
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hWnd);

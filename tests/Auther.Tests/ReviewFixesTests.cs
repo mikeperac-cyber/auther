@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Reflection;
+using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using Auther.Contracts;
@@ -9,6 +10,7 @@ using Auther.Core.OneBrain;
 using Auther.Core.Safety;
 using Auther.Core.Storage;
 using Auther.Drawing3D;
+using Auther.Platform;
 using Xunit;
 
 namespace Auther.Tests;
@@ -16,6 +18,726 @@ namespace Auther.Tests;
 /// <summary>Regression tests for issues found in the deep code review.</summary>
 public sealed class ReviewFixesTests
 {
+    [Fact]
+    public async Task Click_MissingNamedTargetFailsWithoutInputOrSuccessFeedback()
+    {
+        var display = new DisplayInfo("CLICK-A", 0, 0, 1920, 1080, 1.0, true);
+        using var fixture = new ClickFixture(_ => new FakeScreenReader(
+            _ => Snapshot(display, ("Unrelated item", new NormalizedRect(300, 400, 100, 30))),
+            Snapshot(display)));
+        var cursorActions = new List<(NormalizedPoint Target, string Label, DisplayInfo Display)>();
+        fixture.Tools.CursorActionRequested += (_, action) => cursorActions.Add(action);
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Missing control","x":500,"y":500}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("Missing control", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Input.Clicks);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+        Assert.Empty(cursorActions);
+    }
+
+    [Fact]
+    public async Task Click_IncompleteCoordinatePairFailsWithoutInput()
+    {
+        using var fixture = new ClickFixture();
+
+        var result = await RunClickAsync(fixture.Tools, """{"x":250}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("both", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    [Fact]
+    public async Task Click_ZeroCoordinatePairIsValidAndClicksExactlyOnce()
+    {
+        using var fixture = new ClickFixture();
+        var cursorActions = new List<(NormalizedPoint Target, string Label, DisplayInfo Display)>();
+        fixture.Tools.CursorActionRequested += (_, action) => cursorActions.Add(action);
+
+        var result = await RunClickAsync(fixture.Tools, """{"x":0,"y":0}""");
+
+        Assert.True(result.Success, result.Output);
+        var click = Assert.Single(fixture.Input.Clicks);
+        Assert.Equal(new NormalizedPoint(0, 0), click.Target);
+        Assert.Equal(fixture.Capture.ActiveDisplay, click.Display);
+        Assert.Equal(1, fixture.Input.ClickAttemptCount);
+        Assert.Equal(fixture.Capture.ActiveDisplay, Assert.Single(fixture.Overlay.ClickFlashes).Display);
+        Assert.Equal(fixture.Capture.ActiveDisplay, Assert.Single(cursorActions).Display);
+    }
+
+    [Fact]
+    public async Task Click_UiaNamedTargetUsesActiveDisplayWithoutReadingOcr()
+    {
+        var display = new DisplayInfo("UIA-CLICK", 1920, 0, 2560, 1440, 1.5, false);
+        var save = new UiaElementInfo("Save", "Button", "save-button",
+            new NormalizedRect(300, 400, 100, 40), true, true);
+        using var fixture = new ClickFixture(
+            _ => new FakeScreenReader(_ => Snapshot(display), Snapshot(display)),
+            controlsForDisplay: _ => [save]);
+        fixture.Capture.ActiveDisplay = display;
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Save"}""");
+
+        Assert.True(result.Success, result.Output);
+        var click = Assert.Single(fixture.Input.Clicks);
+        Assert.Equal(new NormalizedPoint(350, 420), click.Target);
+        Assert.Equal(display, click.Display);
+        var reader = Assert.IsType<FakeScreenReader>(fixture.ScreenReader);
+        Assert.Equal(0, reader.ReadCount);
+        Assert.Equal(0, reader.FreshReadCount);
+        Assert.Equal(1, fixture.Uia.GetInteractiveControlsCount);
+    }
+
+    [Fact]
+    public async Task Click_OcrNamedTargetUsesFreshSnapshotDisplayWhenActiveDisplayChanges()
+    {
+        var activeBefore = new DisplayInfo("ACTIVE-BEFORE-OCR", 0, 0, 1920, 1080, 1.0, true);
+        var snapshotDisplay = new DisplayInfo("OCR-SNAPSHOT", 1920, 0, 2560, 1440, 1.5, false);
+        var activeAfter = new DisplayInfo("ACTIVE-AFTER-OCR", -2560, 0, 2560, 1440, 1.5, false);
+        using var fixture = new ClickFixture(capture => new FakeScreenReader(
+            _ => Snapshot(snapshotDisplay, ("Submit order", new NormalizedRect(600, 250, 140, 36))),
+            Snapshot(snapshotDisplay),
+            () => capture.ActiveDisplay = activeAfter));
+        fixture.Capture.ActiveDisplay = activeBefore;
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":" submit   order "}""");
+
+        Assert.True(result.Success, result.Output);
+        var click = Assert.Single(fixture.Input.Clicks);
+        Assert.Equal(new NormalizedPoint(670, 268), click.Target);
+        Assert.Equal(snapshotDisplay, click.Display);
+        Assert.Equal(activeAfter, fixture.Capture.ActiveDisplay);
+        Assert.Equal(snapshotDisplay, Assert.Single(fixture.Overlay.ClickFlashes).Display);
+        var reader = Assert.IsType<FakeScreenReader>(fixture.ScreenReader);
+        Assert.Equal(1, reader.FreshReadCount);
+        Assert.Equal(0, reader.FindBoundsCount);
+    }
+
+    [Fact]
+    public async Task Click_AmbiguousUiaNamesDoNotChooseTheFirstControl()
+    {
+        var display = new DisplayInfo("AMBIGUOUS-UIA", 0, 0, 1920, 1080, 1.0, true);
+        var controls = new[]
+        {
+            new UiaElementInfo("Save as", "Button", "save-as", new NormalizedRect(100, 100, 80, 30), true, true),
+            new UiaElementInfo("Save copy", "Button", "save-copy", new NormalizedRect(300, 100, 80, 30), true, true)
+        };
+        using var fixture = new ClickFixture(
+            _ => new FakeScreenReader(_ => Snapshot(display, ("Unrelated item", new NormalizedRect(500, 500, 80, 30))), Snapshot(display)),
+            controlsForDisplay: _ => controls);
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Save"}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("uniquely resolve", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, fixture.Uia.GetInteractiveControlsCount);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    [Fact]
+    public async Task Click_OcrDuplicateWholeLinesFailWithoutChoosingFirstLine()
+    {
+        var display = new DisplayInfo("AMBIGUOUS-OCR", 0, 0, 1920, 1080, 1.0, true);
+        using var fixture = new ClickFixture(_ => new FakeScreenReader(
+            _ => Snapshot(display,
+                ("Publish", new NormalizedRect(100, 100, 120, 30)),
+                (" publish ", new NormalizedRect(300, 100, 120, 30))),
+            Snapshot(display)));
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Publish"}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("uniquely resolve", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    [Fact]
+    public async Task Click_OcrContainedPhraseDoesNotClickTheWholeLineCenter()
+    {
+        var display = new DisplayInfo("OCR-CONTAINED-PHRASE", 0, 0, 1920, 1080, 1.0, true);
+        using var fixture = new ClickFixture(_ => new FakeScreenReader(
+            _ => Snapshot(display, ("Submit order", new NormalizedRect(600, 250, 140, 36))),
+            Snapshot(display)));
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Submit"}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("whole OCR line", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    [Fact]
+    public async Task Click_OcrRepeatedPhraseOnSameLineDoesNotChooseLineCenter()
+    {
+        var display = new DisplayInfo("OCR-REPEATED-PHRASE", 0, 0, 1920, 1080, 1.0, true);
+        using var fixture = new ClickFixture(_ => new FakeScreenReader(
+            _ => Snapshot(display, ("Submit order, then submit", new NormalizedRect(600, 250, 220, 36))),
+            Snapshot(display)));
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Submit"}""");
+
+        Assert.False(result.Success);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    [Fact]
+    public async Task Click_OcrDoesNotResolveFromOneSharedTokenAndDrawingMatcherRemainsFuzzy()
+    {
+        var display = new DisplayInfo("TOKEN-OVERLAP", 0, 0, 1920, 1080, 1.0, true);
+        var snapshot = Snapshot(display, ("Save", new NormalizedRect(300, 400, 80, 30)));
+        using var fixture = new ClickFixture(_ => new FakeScreenReader(_ => snapshot, snapshot));
+
+        var result = await RunClickAsync(fixture.Tools, """{"target_name":"Cancel save"}""");
+
+        Assert.False(result.Success);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+        Assert.NotNull(WindowsScreenReaderService.MatchQueryInSnapshot(snapshot, "Cancel save"));
+    }
+
+    [Fact]
+    public void UiaPhysicalBoundsOutsideOrCrossingRequestedDisplayAreRejectedBeforeNormalization()
+    {
+        var display = new DisplayInfo("LEFT", 0, 0, 1920, 1080, 1.0, true);
+
+        Assert.True(CoordinateMath.TryPixelRectToNormInDisplay(
+            new PixelRect(100, 200, 80, 40), display, out var normalized));
+        Assert.Equal(52.083, normalized.X, 3);
+        Assert.Equal(185.185, normalized.Y, 3);
+        Assert.Equal(41.667, normalized.W, 3);
+        Assert.Equal(37.037, normalized.H, 3);
+        Assert.False(CoordinateMath.TryPixelRectToNormInDisplay(new PixelRect(1920, 100, 80, 40), display, out _));
+        Assert.False(CoordinateMath.TryPixelRectToNormInDisplay(new PixelRect(1900, 100, 80, 40), display, out _));
+        Assert.False(CoordinateMath.TryPixelRectToNormInDisplay(new PixelRect(-20, 100, 80, 40), display, out _));
+    }
+
+    [Fact]
+    public void Win32ClickPartialPairAttemptsOnlyBestEffortReleaseAndPropagatesOriginalFailure()
+    {
+        var releaseEvents = new List<uint>();
+
+        var exception = Assert.Throws<Win32Exception>(() => Win32InputService.EnsureClickPairInserted(
+            inserted: 1,
+            requested: 2,
+            releaseFlag: 0x0004,
+            releaseOnly: flag => { releaseEvents.Add(flag); return false; },
+            nativeError: 5));
+
+        Assert.Equal(5, exception.NativeErrorCode);
+        Assert.Equal([0x0004u], releaseEvents);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    public void Win32ClickCompleteOrUndeliveredPairNeverSendsReleaseOnlyEvent(uint inserted, bool succeeds)
+    {
+        var releaseEvents = new List<uint>();
+        Action call = () => Win32InputService.EnsureClickPairInserted(
+            inserted,
+            requested: 2,
+            releaseFlag: 0x0004,
+            releaseOnly: flag => { releaseEvents.Add(flag); return true; },
+            nativeError: 5);
+
+        if (succeeds) call();
+        else Assert.Throws<Win32Exception>(call);
+
+        Assert.Empty(releaseEvents);
+    }
+
+    [Fact]
+    public async Task Click_NonFiniteCoordinatesFailWithoutInput()
+    {
+        using var fixture = new ClickFixture();
+
+        var result = await RunClickAsync(fixture.Tools, """{"x":1e999,"y":0}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("finite", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    [Fact]
+    public async Task Click_NativeInputExceptionReturnsFailureWithoutSuccessFeedback()
+    {
+        using var fixture = new ClickFixture();
+        fixture.Input.ClickException = new InvalidOperationException("SendInput failed");
+        var cursorActions = new List<(NormalizedPoint Target, string Label, DisplayInfo Display)>();
+        fixture.Tools.CursorActionRequested += (_, action) => cursorActions.Add(action);
+
+        var result = await RunClickAsync(fixture.Tools, """{"x":25,"y":75}""");
+
+        Assert.False(result.Success);
+        Assert.Contains("SendInput failed", result.Output, StringComparison.Ordinal);
+        Assert.Equal(1, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Input.Clicks);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+        Assert.Empty(cursorActions);
+    }
+
+    [Fact]
+    public async Task Click_SafetyModesBlockOrRequireApprovalWithoutInput()
+    {
+        using var fixture = new ClickFixture();
+        var request = new ToolCallRequest(
+            Guid.NewGuid().ToString("N"), CanonicalTools.ClickUiElement, """{"x":100,"y":100}""");
+
+        var tutorResult = await fixture.Tools.ExecuteAsync(request, SafetyMode.TutorOnly);
+        var approvalResult = await fixture.Tools.ExecuteAsync(request, SafetyMode.ConfirmEvery);
+
+        Assert.False(tutorResult.Success);
+        Assert.True(tutorResult.WasBlockedBySafety);
+        Assert.False(approvalResult.Success);
+        Assert.True(approvalResult.PendingApproval);
+        Assert.Equal(0, fixture.Input.ClickAttemptCount);
+        Assert.Empty(fixture.Overlay.ClickFlashes);
+    }
+
+    private static Task<ToolExecutionResult> RunClickAsync(DesktopToolExecutor tools, string argumentsJson) =>
+        tools.ExecuteAsync(new ToolCallRequest(
+            Guid.NewGuid().ToString("N"), CanonicalTools.ClickUiElement, argumentsJson),
+            SafetyMode.VoiceAuto, preApproved: true);
+
+    private sealed class ClickFixture : IDisposable
+    {
+        private readonly string _directory = Path.Combine(Path.GetTempPath(), $"auther-click-{Guid.NewGuid():N}");
+        private readonly AutherDatabase _database;
+        private readonly DaVinciStudioRenderer _studio;
+
+        public FakeCapture Capture { get; } = new();
+        public FakeUia Uia { get; }
+        public FakeInput Input { get; } = new();
+        public FakeOverlay Overlay { get; } = new();
+        public IScreenReaderService? ScreenReader { get; }
+        public DesktopToolExecutor Tools { get; }
+
+        public ClickFixture(
+            Func<FakeCapture, IScreenReaderService?>? screenReaderFactory = null,
+            Func<DisplayInfo, IReadOnlyList<UiaElementInfo>>? controlsForDisplay = null)
+        {
+            Directory.CreateDirectory(_directory);
+            _database = new AutherDatabase(Path.Combine(_directory, "auther.db"));
+            _studio = new DaVinciStudioRenderer();
+            Uia = new FakeUia { ControlsForDisplay = controlsForDisplay };
+            ScreenReader = screenReaderFactory?.Invoke(Capture);
+            Tools = new DesktopToolExecutor(
+                Capture, Uia, Input, Overlay, _studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), _database, ScreenReader);
+        }
+
+        public void Dispose()
+        {
+            _studio.Dispose();
+            _database.Dispose();
+            if (Directory.Exists(_directory)) Directory.Delete(_directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task NotepadDispatch_FailsWhenNoWindowHandlerIsConnected()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-notepad-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), new FakeUia(), new FakeInput(), new FakeOverlay(),
+                studio, new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db);
+
+            var result = await RunNotepadAsync(tools, "open", "Test note", "first body");
+
+            Assert.False(result.Success);
+            Assert.Contains("handler", result.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task NotepadDispatch_WaitsForWindowApplyAndPreservesSequentialAppend()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-notepad-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), new FakeUia(), new FakeInput(), new FakeOverlay(),
+                studio, new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db);
+            var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = new List<(string Action, string Title, string Markdown, bool Append)>();
+            SetNotepadHandler(tools, async (action, title, markdown, append) =>
+            {
+                calls.Add((action, title, markdown, append));
+                if (calls.Count == 1) await applied.Task;
+            });
+
+            var firstTask = RunNotepadAsync(tools, "open", "Lesson", "first body");
+            Assert.False(firstTask.IsCompleted);
+            applied.SetResult();
+            Assert.True((await firstTask).Success);
+
+            var second = await RunNotepadAsync(tools, "append", "Lesson", "second body");
+
+            Assert.True(second.Success);
+            Assert.Equal(2, calls.Count);
+            Assert.Equal(("open", "Lesson", "first body", false), calls[0]);
+            Assert.Equal(("append", "Lesson", "second body", true), calls[1]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task NotepadDispatch_ReportsFaultedWindowHandlerAsFailure()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-notepad-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), new FakeUia(), new FakeInput(), new FakeOverlay(),
+                studio, new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db);
+            SetNotepadHandler(tools, (_, _, _, _) => Task.FromException(new InvalidOperationException("UI apply failed")));
+
+            var result = await RunNotepadAsync(tools, "open", "Test note", "body");
+
+            Assert.False(result.Success);
+            Assert.Contains("UI apply failed", result.Output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static Task<ToolExecutionResult> RunNotepadAsync(
+        DesktopToolExecutor tools, string action, string title, string markdown, bool append = false) =>
+        tools.ExecuteAsync(new ToolCallRequest(
+            Guid.NewGuid().ToString("N"), CanonicalTools.ManageNotepad,
+            JsonSerializer.Serialize(new { action, title, markdown_content = markdown, append })),
+            SafetyMode.VoiceAuto, preApproved: true);
+
+    private static void SetNotepadHandler(
+        DesktopToolExecutor tools, Func<string, string, string, bool, Task> handler)
+    {
+        tools.NotepadCommand = handler;
+    }
+
+    [Fact]
+    public async Task Draw_ResolvesTwoNamedHighlightsFromOneFreshSnapshotAndUsesItsDisplay()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-draw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var capturedDisplay = new DisplayInfo("CAPTURED", 0, 0, 1920, 1080, 1.0, true);
+            var activeAfterCapture = new DisplayInfo("ACTIVE-AFTER", 1920, 0, 2560, 1440, 1.5, false);
+            var capture = new FakeCapture
+            {
+                ActiveDisplay = new DisplayInfo("ACTIVE-BEFORE", 0, 0, 1920, 1080, 1.0, true)
+            };
+            var uia = new FakeUia();
+            var overlay = new FakeOverlay();
+            var reader = new FakeScreenReader(
+                _ => Snapshot(capturedDisplay,
+                    ("Email address", new NormalizedRect(100, 120, 220, 35)),
+                    ("Password", new NormalizedRect(220, 220, 180, 35))),
+                Snapshot(new DisplayInfo("STALE", 0, 0, 1920, 1080, 1.0, true)),
+                () => capture.ActiveDisplay = activeAfterCapture);
+            var tools = new DesktopToolExecutor(
+                capture, uia, new FakeInput(), overlay, studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            var result = await RunDrawAsync(tools, new
+            {
+                elements = new[]
+                {
+                    new { type = "highlight", target_text = "Email address" },
+                    new { type = "highlight", target_text = "Password" }
+                }
+            });
+
+            Assert.True(result.Success, result.Output);
+            Assert.Equal(1, reader.FreshReadCount);
+            Assert.Equal(0, reader.FindBoundsCount);
+            Assert.Equal(0, uia.GetInteractiveControlsCount);
+            Assert.Equal(activeAfterCapture.DeviceName, capture.ActiveDisplay.DeviceName);
+            Assert.Equal(2, overlay.LastShownElements.Count);
+            Assert.All(overlay.LastShownElements, el => Assert.Equal(capturedDisplay.DeviceName, el.DisplayName));
+            Assert.Equal(100, overlay.LastShownElements[0].X);
+            Assert.Equal(220, overlay.LastShownElements[1].X);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Draw_MixedNamedAndCoordinateElementsShareSnapshotDisplayInEitherOrder()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-draw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var capturedDisplay = new DisplayInfo("CAPTURED", 0, 0, 1920, 1080, 1.0, true);
+            var capture = new FakeCapture
+            {
+                ActiveDisplay = new DisplayInfo("ACTIVE-BEFORE", 0, 0, 1920, 1080, 1.0, true)
+            };
+            var snappedControl = new UiaElementInfo(
+                "Save", "Button", "save", new NormalizedRect(390, 390, 20, 20), true, true);
+            var uia = new FakeUia
+            {
+                ControlsForDisplay = d => d.DeviceName == capturedDisplay.DeviceName ? [snappedControl] : []
+            };
+            var overlay = new FakeOverlay();
+            var reader = new FakeScreenReader(
+                _ => Snapshot(capturedDisplay, ("Save changes", new NormalizedRect(600, 200, 160, 35))),
+                Snapshot(new DisplayInfo("STALE", 0, 0, 1920, 1080, 1.0, true)),
+                () => capture.ActiveDisplay = new DisplayInfo("ACTIVE-AFTER", 1920, 0, 2560, 1440, 1.5, false));
+            var tools = new DesktopToolExecutor(
+                capture, uia, new FakeInput(), overlay, studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            var coordinateFirst = await RunDrawAsync(tools, new
+            {
+                elements = new object[]
+                {
+                    new { type = "circle", x = 385, y = 390, radius = 24 },
+                    new { type = "highlight", target_text = "Save changes" }
+                }
+            });
+
+            Assert.True(coordinateFirst.Success, coordinateFirst.Output);
+            var firstMarks = overlay.LastShownElements;
+            Assert.Equal(capturedDisplay.DeviceName, firstMarks.Single(e => e.Kind == DrawElementKind.Circle).DisplayName);
+            Assert.Equal((400d, 400d),
+                (firstMarks.Single(e => e.Kind == DrawElementKind.Circle).X,
+                    firstMarks.Single(e => e.Kind == DrawElementKind.Circle).Y));
+            Assert.Equal(capturedDisplay.DeviceName, firstMarks.Single(e => e.Kind == DrawElementKind.Wash).DisplayName);
+            Assert.Equal(capturedDisplay.DeviceName, uia.RequestedDisplays[0].DeviceName);
+
+            var namedFirst = await RunDrawAsync(tools, new
+            {
+                elements = new object[]
+                {
+                    new { type = "highlight", target_text = "Save changes" },
+                    new { type = "circle", x = 385, y = 390, radius = 24 }
+                }
+            });
+
+            Assert.True(namedFirst.Success, namedFirst.Output);
+            var secondMarks = overlay.LastShownElements;
+            Assert.Equal(capturedDisplay.DeviceName, secondMarks.Single(e => e.Kind == DrawElementKind.Circle).DisplayName);
+            Assert.Equal((400d, 400d),
+                (secondMarks.Single(e => e.Kind == DrawElementKind.Circle).X,
+                    secondMarks.Single(e => e.Kind == DrawElementKind.Circle).Y));
+            Assert.Equal(capturedDisplay.DeviceName, secondMarks.Single(e => e.Kind == DrawElementKind.Wash).DisplayName);
+            Assert.Equal(capturedDisplay.DeviceName, uia.RequestedDisplays[1].DeviceName);
+            Assert.Equal(2, reader.FreshReadCount);
+            Assert.Equal(2, uia.GetInteractiveControlsCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Draw_UnmatchedLabelFailsWithoutPublishingAnyMarksInItsGroup()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-draw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var display = new DisplayInfo("DRAW", 0, 0, 1920, 1080, 1.0, true);
+            var reader = new FakeScreenReader(
+                _ => Snapshot(display, ("Save changes", new NormalizedRect(300, 400, 160, 35))),
+                Snapshot(display));
+            var overlay = new FakeOverlay();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), new FakeUia(), new FakeInput(), overlay, studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            var result = await RunDrawAsync(tools, new
+            {
+                elements = new[]
+                {
+                    new { type = "highlight", target_text = "Save changes" },
+                    new { type = "highlight", target_text = "Missing label" }
+                }
+            });
+
+            Assert.False(result.Success);
+            Assert.Contains("Missing label", result.Output, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(overlay.LastShownElements);
+            Assert.Empty(overlay.AppendedGroups);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Draw_ClearOnlyDoesNotReadScreenOrFetchUiaControls()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-draw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var reader = new FakeScreenReader(
+                _ => Snapshot(new DisplayInfo("DRAW", 0, 0, 1920, 1080, 1.0, true)),
+                Snapshot(new DisplayInfo("DRAW", 0, 0, 1920, 1080, 1.0, true)));
+            var uia = new FakeUia();
+            var overlay = new FakeOverlay();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), uia, new FakeInput(), overlay, studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            var result = await RunDrawAsync(tools, new { elements = new[] { new { type = "clear" } } });
+
+            Assert.True(result.Success, result.Output);
+            Assert.Equal(0, reader.FreshReadCount);
+            Assert.Equal(0, reader.FindBoundsCount);
+            Assert.Equal(0, uia.GetInteractiveControlsCount);
+            Assert.Equal(1, overlay.ClearCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Draw_PreservesCoordinatesAndShapeSizesAndFetchesUiaOnlyForPointSnapping()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-draw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var display = new DisplayInfo("COORDINATES", 0, 0, 1920, 1080, 1.0, true);
+            var capture = new FakeCapture { ActiveDisplay = display };
+            var reader = new FakeScreenReader(_ => Snapshot(display), Snapshot(display));
+            var uia = new FakeUia();
+            var overlay = new FakeOverlay();
+            var tools = new DesktopToolExecutor(
+                capture, uia, new FakeInput(), overlay, studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            var result = await RunDrawAsync(tools, new
+            {
+                elements = new object[]
+                {
+                    new { type = "circle", x = 720, y = 360, radius = 38 },
+                    new { type = "box", x = 30, y = 60, w = 250, h = 140 }
+                }
+            });
+
+            Assert.True(result.Success, result.Output);
+            Assert.Equal(0, reader.FreshReadCount);
+            Assert.Equal(1, uia.GetInteractiveControlsCount);
+            Assert.Equal(2, overlay.LastShownElements.Count);
+            Assert.Equal((720d, 360d, 38d),
+                (overlay.LastShownElements[0].X, overlay.LastShownElements[0].Y, overlay.LastShownElements[0].Radius));
+            Assert.Equal((30d, 60d, 250d, 140d),
+                (overlay.LastShownElements[1].X, overlay.LastShownElements[1].Y, overlay.LastShownElements[1].W, overlay.LastShownElements[1].H));
+            Assert.All(overlay.LastShownElements, el => Assert.Equal(display.DeviceName, el.DisplayName));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Draw_UsesOneFreshSnapshotForEachNarratedStep()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"auther-draw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var db = new AutherDatabase(Path.Combine(tempDir, "auther.db"));
+            using var studio = new DaVinciStudioRenderer();
+            var firstDisplay = new DisplayInfo("STEP-ONE", 0, 0, 1920, 1080, 1.0, true);
+            var secondDisplay = new DisplayInfo("STEP-TWO", 1920, 0, 2560, 1440, 1.5, false);
+            var reader = new FakeScreenReader(
+                read => read == 1
+                    ? Snapshot(firstDisplay, ("First target", new NormalizedRect(110, 120, 200, 35)))
+                    : Snapshot(secondDisplay, ("Second target", new NormalizedRect(330, 340, 210, 35))),
+                Snapshot(new DisplayInfo("STALE", 0, 0, 1920, 1080, 1.0, true)));
+            var overlay = new FakeOverlay();
+            var tools = new DesktopToolExecutor(
+                new FakeCapture(), new FakeUia(), new FakeInput(), overlay, studio,
+                new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db, reader);
+
+            var result = await RunDrawAsync(tools, new
+            {
+                steps = new[]
+                {
+                    new { say = "First step", elements = new[] { new { type = "highlight", target_text = "First target" } } },
+                    new { say = "Second step", elements = new[] { new { type = "highlight", target_text = "Second target" } } }
+                }
+            });
+
+            Assert.True(result.Success, result.Output);
+            Assert.Equal(2, reader.FreshReadCount);
+            Assert.Equal(0, reader.FindBoundsCount);
+            Assert.Equal(2, overlay.AppendedGroups.Count);
+            Assert.Equal(firstDisplay.DeviceName, overlay.AppendedGroups[0][0].DisplayName);
+            Assert.Equal(secondDisplay.DeviceName, overlay.AppendedGroups[1][0].DisplayName);
+            Assert.Equal(110, overlay.AppendedGroups[0][0].X);
+            Assert.Equal(330, overlay.AppendedGroups[1][0].X);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static ScreenReadingSnapshot Snapshot(
+        DisplayInfo display, params (string Text, NormalizedRect Bounds)[] lines) =>
+        new(new ForegroundSignature(nint.Zero, "Test", "test", ""),
+            string.Join("\n", lines.Select(line => line.Text)),
+            lines.Select(line => new ScreenTextLine(line.Text, line.Bounds)).ToArray(),
+            display, DateTimeOffset.UtcNow);
+
+    private static Task<ToolExecutionResult> RunDrawAsync(DesktopToolExecutor tools, object arguments) =>
+        tools.ExecuteAsync(new ToolCallRequest(
+            Guid.NewGuid().ToString("N"), CanonicalTools.DrawOnScreen, JsonSerializer.Serialize(arguments)),
+            SafetyMode.VoiceAuto, preApproved: true);
+
     [Fact]
     public void ToolSchema_ExposesEveryCanonicalTool()
     {
@@ -261,7 +983,9 @@ public sealed class ReviewFixesTests
     private sealed class FakeCapture : IScreenCaptureService
     {
         private static readonly DisplayInfo Primary = new("PRIMARY", 0, 0, 1920, 1080, 1.0, true);
+        public DisplayInfo ActiveDisplay { get; set; } = Primary;
         public DisplayInfo GetPrimaryDisplay() => Primary;
+        public DisplayInfo GetActiveDisplay() => ActiveDisplay;
         public IReadOnlyList<DisplayInfo> GetDisplays() => [Primary];
         public Task<(string, int, int, DisplayInfo)> CaptureScreenAsync(int maxEdgePx = 1280, CancellationToken ct = default) =>
             Task.FromResult(("", 1280, 720, Primary));
@@ -269,15 +993,63 @@ public sealed class ReviewFixesTests
 
     private sealed class FakeUia : IUiaService
     {
+        public int GetInteractiveControlsCount { get; private set; }
+        public List<DisplayInfo> RequestedDisplays { get; } = [];
+        public Func<DisplayInfo, IReadOnlyList<UiaElementInfo>>? ControlsForDisplay { get; init; }
         public ForegroundSignature GetForegroundSignature() => new(nint.Zero, "Test", "test", "");
-        public IReadOnlyList<UiaElementInfo> GetInteractiveControls(DisplayInfo d, int max = 40) => [];
+        public IReadOnlyList<UiaElementInfo> GetInteractiveControls(DisplayInfo d, int max = 40)
+        {
+            GetInteractiveControlsCount++;
+            RequestedDisplays.Add(d);
+            return ControlsForDisplay?.Invoke(d) ?? [];
+        }
         public string? ReadFocusedTextValue() => null;
+    }
+
+    private sealed class FakeScreenReader(
+        Func<int, ScreenReadingSnapshot> freshSnapshotFactory,
+        ScreenReadingSnapshot cachedSnapshot,
+        Action? afterFreshCapture = null) : IScreenReaderService
+    {
+        public int ReadCount { get; private set; }
+        public int FreshReadCount { get; private set; }
+        public int FindBoundsCount { get; private set; }
+
+        public Task<ScreenReadingSnapshot> ReadScreenAsync(CancellationToken ct = default)
+        {
+            ReadCount++;
+            return Task.FromResult(cachedSnapshot);
+        }
+
+        public Task<ScreenReadingSnapshot> ReadFreshScreenAsync(CancellationToken ct = default)
+        {
+            FreshReadCount++;
+            var snapshot = freshSnapshotFactory(FreshReadCount);
+            afterFreshCapture?.Invoke();
+            return Task.FromResult(snapshot);
+        }
+
+        public async Task<NormalizedRect?> FindTextBoundsAsync(string query, CancellationToken ct = default)
+        {
+            FindBoundsCount++;
+            var snapshot = await ReadScreenAsync(ct);
+            var line = snapshot.Lines.FirstOrDefault(l => l.Text.Contains(query, StringComparison.OrdinalIgnoreCase));
+            return line?.Bounds;
+        }
     }
 
     private sealed class FakeInput : IInputService
     {
+        public int ClickAttemptCount { get; private set; }
+        public List<(NormalizedPoint Target, DisplayInfo Display, string Button)> Clicks { get; } = [];
+        public Exception? ClickException { get; set; }
         public NormalizedPoint GetCursorNormalized(DisplayInfo d) => new(500, 500);
-        public void ClickAt(NormalizedPoint n, DisplayInfo d, string b = "left") { }
+        public void ClickAt(NormalizedPoint n, DisplayInfo d, string b = "left")
+        {
+            ClickAttemptCount++;
+            if (ClickException is not null) throw ClickException;
+            Clicks.Add((n, d, b));
+        }
         public void DragAndDrop(NormalizedPoint f, NormalizedPoint t, DisplayInfo d) { }
         public void TypeText(string t) { }
         public void SendHotkeys(IReadOnlyList<string> k) { }
@@ -288,11 +1060,22 @@ public sealed class ReviewFixesTests
 
     private sealed class FakeOverlay : IOverlayCanvas
     {
-        public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null) { }
-        public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) { }
-        public void Clear() { }
-        public void FlashClickTarget(NormalizedPoint p, string b = "left") { }
-        public void SetInteractiveRects(IReadOnlyList<PixelRect> r) { }
+        public IReadOnlyList<DrawElement> LastShownElements { get; private set; } = [];
+        public List<IReadOnlyList<DrawElement>> AppendedGroups { get; } = [];
+        public int ClearCount { get; private set; }
+        public List<(NormalizedPoint Point, string Button, DisplayInfo? Display)> ClickFlashes { get; } = [];
+        public void ShowElements(IReadOnlyList<DrawElement> e, string? c = null)
+        {
+            if (e.Any(el => el.Kind == DrawElementKind.Clear))
+            {
+                Clear();
+                return;
+            }
+            LastShownElements = e;
+        }
+        public void AppendElements(IReadOnlyList<DrawElement> e, string? c = null) => AppendedGroups.Add(e);
+        public void Clear() => ClearCount++;
+        public void FlashClickTarget(NormalizedPoint p, string b = "left", DisplayInfo? d = null) => ClickFlashes.Add((p, b, d));
         public void SetLiveCaption(string? c) { }
         public void ApplyScrollDelta(ScreenScrollDelta d) { }
         public void Dispose() { }

@@ -36,6 +36,19 @@ public sealed class ContractsAndPlatformTests
     }
 
     [Fact]
+    public void CoordinateMath_KeepsPointEdgesInsideNegativeOriginDisplayAndPreservesRectEdges()
+    {
+        var display = new DisplayInfo("NEGATIVE", -2560, -900, 2560, 1440, 1.5, false);
+
+        Assert.Equal(new PixelPoint(-2560, -900), CoordinateMath.NormToPixel(new NormalizedPoint(0, 0), display));
+        Assert.Equal(new PixelPoint(-1, 539), CoordinateMath.NormToPixel(new NormalizedPoint(1000, 1000), display));
+        Assert.Equal(new PixelPoint(-1280, -180), CoordinateMath.NormToPixel(new NormalizedPoint(500, 500), display));
+
+        var pixelRect = CoordinateMath.NormRectToPixel(new NormalizedRect(900, 900, 100, 100), display);
+        Assert.Equal(new PixelRect(-256, 396, 256, 144), pixelRect);
+    }
+
+    [Fact]
     public void UiaSnapper_SnapsWithin40UnitsAndIgnoresDisabledControls()
     {
         var controls = new List<UiaElementInfo>

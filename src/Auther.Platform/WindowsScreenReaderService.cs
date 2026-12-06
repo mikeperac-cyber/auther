@@ -20,6 +20,18 @@ public sealed class WindowsScreenReaderService : IScreenReaderService
     private readonly IScreenCaptureService _capture;
     private readonly IUiaService _uia;
     private readonly OcrEngine? _ocrEngine;
+    private readonly object _snapshotLock = new();
+    private ScreenReadingSnapshot? _cachedSnapshot;
+    private DateTimeOffset _cachedAt = DateTimeOffset.MinValue;
+
+    /// <summary>Short TTL so bursts of lookups within one tool call (multi-element draw, click+verify)
+    /// share a single capture+OCR pass instead of re-scanning the whole screen per query.</summary>
+    private static readonly TimeSpan SnapshotTtl = TimeSpan.FromMilliseconds(3000);
+
+    /// <summary>OCR input is downscaled to this max edge before recognition. Bounding boxes are
+    /// normalized 0-1000, so resolution doesn't change results — it just cuts WinRT OCR cost
+    /// dramatically on 1440p/4K displays.</summary>
+    private const int OcrMaxEdgePx = 1600;
 
     public WindowsScreenReaderService(IScreenCaptureService capture, IUiaService uia)
     {
@@ -31,7 +43,28 @@ public sealed class WindowsScreenReaderService : IScreenReaderService
 
     public async Task<ScreenReadingSnapshot> ReadScreenAsync(CancellationToken ct = default)
     {
-        var display = _capture.GetPrimaryDisplay();
+        lock (_snapshotLock)
+        {
+            if (_cachedSnapshot is { } cached && DateTimeOffset.UtcNow - _cachedAt < SnapshotTtl)
+                return cached;
+        }
+        return await ReadFreshScreenAsync(ct);
+    }
+
+    public async Task<ScreenReadingSnapshot> ReadFreshScreenAsync(CancellationToken ct = default)
+    {
+        var snap = await CaptureAndRecognizeAsync(ct);
+        lock (_snapshotLock)
+        {
+            _cachedSnapshot = snap;
+            _cachedAt = DateTimeOffset.UtcNow;
+        }
+        return snap;
+    }
+
+    private async Task<ScreenReadingSnapshot> CaptureAndRecognizeAsync(CancellationToken ct)
+    {
+        var display = _capture.GetActiveDisplay();
         var fg = _uia.GetForegroundSignature();
 
         if (_ocrEngine is null)
@@ -43,10 +76,38 @@ public sealed class WindowsScreenReaderService : IScreenReaderService
             bmp = await Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
+                var (sw, sh) = DxgiScreenCaptureService.ComputeScaledSize(display.WidthPx, display.HeightPx, OcrMaxEdgePx);
                 var captured = new Bitmap(display.WidthPx, display.HeightPx, PixelFormat.Format32bppArgb);
-                using var g = Graphics.FromImage(captured);
-                g.CopyFromScreen(display.OriginX, display.OriginY, 0, 0, new Size(display.WidthPx, display.HeightPx));
-                return captured;
+                try
+                {
+                    using (var g = Graphics.FromImage(captured))
+                        g.CopyFromScreen(display.OriginX, display.OriginY, 0, 0,
+                            new Size(display.WidthPx, display.HeightPx));
+
+                    if (sw == captured.Width && sh == captured.Height)
+                        return captured;
+
+                    var scaled = new Bitmap(sw, sh, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        using var g = Graphics.FromImage(scaled);
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(captured, new Rectangle(0, 0, sw, sh),
+                            0, 0, captured.Width, captured.Height, GraphicsUnit.Pixel);
+                        captured.Dispose();
+                        return scaled;
+                    }
+                    catch
+                    {
+                        scaled.Dispose();
+                        throw;
+                    }
+                }
+                catch
+                {
+                    captured.Dispose();
+                    throw;
+                }
             }, ct);
 
             return await RecognizeBitmapAsync(bmp, display, fg, ct);
@@ -106,8 +167,10 @@ public sealed class WindowsScreenReaderService : IScreenReaderService
                 if (r.Y + r.Height > maxY) maxY = r.Y + r.Height;
             }
 
-            // Skip Auther's own top pill bar region (top 48px centered) so we don't read our own chrome
-            if (minY < 48 && minX > width * 0.25 && maxX < width * 0.75) continue;
+            // Skip Auther's own top pill bar region so we don't read our own chrome.
+            // The bitmap may be downscaled, so scale the ~48px pill height proportionally.
+            var pillPx = display.HeightPx > 0 ? 48.0 * (height / (double)display.HeightPx) : 48.0;
+            if (minY < pillPx && minX > width * 0.25 && maxX < width * 0.75) continue;
 
             var normRect = NormalizedRect.Clamped(
                 (minX / width) * 1000.0,
@@ -159,6 +222,30 @@ public sealed class WindowsScreenReaderService : IScreenReaderService
             if (best.Line is not null) return best.Line.Bounds;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Resolves click targets only when exactly one OCR line equals the normalized query.
+    /// OCR bounds cover complete lines, so substring matches are unsafe for clicking. The drawing
+    /// matcher above intentionally retains its existing fuzzy behavior.
+    /// </summary>
+    public static bool TryMatchUniqueQueryInSnapshot(
+        ScreenReadingSnapshot snap,
+        string query,
+        out NormalizedRect bounds)
+    {
+        bounds = default;
+        var normalizedQuery = UiaSnapper.NormalizeMatchText(query);
+        if (normalizedQuery.Length == 0) return false;
+
+        var exact = snap.Lines.Where(line => string.Equals(
+            UiaSnapper.NormalizeMatchText(line.Text), normalizedQuery, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (exact.Length == 1)
+        {
+            bounds = exact[0].Bounds;
+            return true;
+        }
+        return false;
     }
 
     public static string BuildCompactDigest(ScreenReadingSnapshot snap, int maxLines = 18)
