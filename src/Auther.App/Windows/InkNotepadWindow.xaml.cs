@@ -81,6 +81,8 @@ public sealed partial class InkNotepadWindow : Window
 
         EditorBox.SelectionStart = EditorBox.Text.Length;
         EditorBox.SelectionLength = 0;
+        // TextChanged doesn't fire for text set before the window loads, so refresh the count here.
+        UpdateWordCount();
         TagText.Text = "INK NOTE";
         StatusLineText.Text = $"Updated {DateTime.Now:t} · Click any swatch to change paper";
     }
@@ -112,7 +114,9 @@ public sealed partial class InkNotepadWindow : Window
         }
     }
 
-    private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
+    private void OnEditorTextChanged(object sender, TextChangedEventArgs e) => UpdateWordCount();
+
+    private void UpdateWordCount()
     {
         var text = EditorBox.Text ?? string.Empty;
         var words = text.Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;

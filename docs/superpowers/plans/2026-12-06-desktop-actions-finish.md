@@ -187,7 +187,7 @@ No code changes. This makes later diffs reviewable.
 - Found and fixed beyond the plan: streamed tool-call names were doubled on OpenAI-compatible providers (`82638db`); "open ink note" launched an app instead of the note (`9123738`).
 - Manual checks run on the Debug build (single 1920×1080 monitor, Ollama not running):
   - Pass: Pop notepad keeps typed note text; "note …" appends and keeps the title; bare "notepad" keeps the text; Save to note appends the reply under `**Auther**` and keeps the text; a 4,074-character "note …" opens a fresh note with its text already shown.
-  - Found (not fixed): a note opened with text shows "0 words" until the text is edited — `OnEditorTextChanged` does not run for text set before the window loads.
+  - Found and fixed: a note opened with text showed "0 words" until edited; `ApplyNote` now refreshes the count (checked in the app: "5 words").
   - **Still pending:** elevated-window typing failure (needs a person; UIPI blocks automation), mixed-DPI drawing and Calculator clicks across monitors (need a second monitor), Calculator clicks / TutorOnly / declined approval and the before/after timing runs (need a reachable model).
   - To screenshot Auther, turn off Settings → General "Exclude from capture" and the fullscreen guard; both are on by default.
 - Final review fixes: "note …" and teach turns append instead of replacing the note (`4b13c15`); shortcut targets limited to http(s) without control characters (`ba5216f`); tool results tagged as untrusted data (`4e3dce6`); coordinate actions use the display from turn start (`048cfad`); mixed-DPI overlay placement (`6f459de`); browser-bridge test receives bounded (`3dac064`).
