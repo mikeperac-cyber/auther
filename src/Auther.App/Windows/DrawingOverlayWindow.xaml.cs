@@ -68,6 +68,9 @@ public sealed partial class DrawingOverlayWindow : Window
 
     private DisplayInfo ResolveDisplay(DrawElement el) => ResolveDisplay(el.DisplayName);
 
+    // The overlay spans all monitors but XAML lays it out at one scale: the window's rasterization scale.
+    private double WindowScale() => InkCanvas.XamlRoot?.RasterizationScale ?? _app.Capture.GetPrimaryDisplay().ScaleFactor;
+
     private void SyncVisibilityAndMarkDirty()
     {
         var marks = _app.Overlay.CurrentMarks;
@@ -123,11 +126,8 @@ public sealed partial class DrawingOverlayWindow : Window
         {
             var el = mark.Element;
             var display = ResolveDisplay(el);
-            var scale = Math.Max(1.0, display.ScaleFactor);
-            var oxDip = (display.OriginX - _unionMinX) / scale;
-            var oyDip = (display.OriginY - _unionMinY) / scale;
-            var wDip = display.WidthPx / scale;
-            var hDip = display.HeightPx / scale;
+            var scale = WindowScale();
+            var (oxDip, oyDip, wDip, hDip) = ScreenPenMath.DisplayDipRect(display, _unionMinX, _unionMinY, scale);
 
             double ToX(double norm) => oxDip + (CoordinateMath.ClampNorm(norm) / 1000.0) * wDip;
             double ToY(double norm) => oyDip + (CoordinateMath.ClampNorm(norm) / 1000.0) * hDip;
@@ -353,11 +353,9 @@ public sealed partial class DrawingOverlayWindow : Window
         if (_app.Overlay.CurrentFlash is { } flash)
         {
             var fd = ResolveDisplay(flash.DisplayName);
-            var fscale = Math.Max(1.0, fd.ScaleFactor);
-            var fox = (fd.OriginX - _unionMinX) / fscale;
-            var foy = (fd.OriginY - _unionMinY) / fscale;
-            var fx = fox + (CoordinateMath.ClampNorm(flash.Point.X) / 1000.0) * (fd.WidthPx / fscale);
-            var fy = foy + (CoordinateMath.ClampNorm(flash.Point.Y) / 1000.0) * (fd.HeightPx / fscale);
+            var (fox, foy, fw, fh) = ScreenPenMath.DisplayDipRect(fd, _unionMinX, _unionMinY, WindowScale());
+            var fx = fox + (CoordinateMath.ClampNorm(flash.Point.X) / 1000.0) * fw;
+            var fy = foy + (CoordinateMath.ClampNorm(flash.Point.Y) / 1000.0) * fh;
             var ringColor = flash.Button == "right"
                 ? Color.FromArgb(255, 255, 170, 60)
                 : Color.FromArgb(255, 80, 200, 120);
