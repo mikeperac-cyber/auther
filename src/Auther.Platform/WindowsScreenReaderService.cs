@@ -43,13 +43,19 @@ public sealed class WindowsScreenReaderService : IScreenReaderService
 
     public async Task<ScreenReadingSnapshot> ReadScreenAsync(CancellationToken ct = default)
     {
+        var activeDevice = _capture.GetActiveDisplay().DeviceName;
         lock (_snapshotLock)
         {
-            if (_cachedSnapshot is { } cached && DateTimeOffset.UtcNow - _cachedAt < SnapshotTtl)
-                return cached;
+            if (IsCacheUsable(_cachedSnapshot, _cachedAt, DateTimeOffset.UtcNow, activeDevice))
+                return _cachedSnapshot!;
         }
         return await ReadFreshScreenAsync(ct);
     }
+
+    /// <summary>A cached read is reused only while fresh and only for the monitor the user is on now.</summary>
+    internal static bool IsCacheUsable(ScreenReadingSnapshot? cached, DateTimeOffset cachedAt, DateTimeOffset now, string activeDeviceName) =>
+        cached is not null && now - cachedAt < SnapshotTtl &&
+        string.Equals(cached.Display.DeviceName, activeDeviceName, StringComparison.OrdinalIgnoreCase);
 
     public async Task<ScreenReadingSnapshot> ReadFreshScreenAsync(CancellationToken ct = default)
     {

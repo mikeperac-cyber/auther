@@ -7,6 +7,28 @@ namespace Auther.Tests;
 
 public sealed class ContractsAndPlatformTests
 {
+    private static readonly DateTimeOffset T0 = new(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+
+    private static ScreenReadingSnapshot OcrSnap(string device) =>
+        new(new ForegroundSignature(nint.Zero, "t", "t", ""), "", [],
+            new DisplayInfo(device, 0, 0, 1920, 1080, 1.0, true), T0);
+
+    [Fact]
+    public void OcrCache_SameDisplayWithinTtl_IsUsable() =>
+        Assert.True(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(2999), "a"));
+
+    [Fact]
+    public void OcrCache_DifferentDisplay_IsNotUsable() =>
+        Assert.False(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(100), "B"));
+
+    [Fact]
+    public void OcrCache_Expired_IsNotUsable() =>
+        Assert.False(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(3001), "A"));
+
+    [Fact]
+    public void OcrCache_Null_IsNotUsable() =>
+        Assert.False(WindowsScreenReaderService.IsCacheUsable(null, T0, T0, "A"));
+
     [Fact]
     public void CoordinateMath_ClampsOutOfBoundsAndNaN()
     {
