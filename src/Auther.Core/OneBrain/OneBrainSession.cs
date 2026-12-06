@@ -294,31 +294,12 @@ public sealed class OneBrainSession
             return msg;
         }
 
-        // Teach/explain automation: the Ink Notepad opens deterministically so the agent can
-        // write structured notes while it narrates and annotates the screen — no reliance on
-        // the model remembering to call manage_notepad first.
+        // Teach/explain turns always end with the lesson in the Ink Note (appended at turn end
+        // unless the model wrote it itself) — no reliance on the model calling manage_notepad.
         var teachMode = PromptIsTeachRequest(lower);
         var lessonTopic = userPrompt.Trim().TrimEnd('.', '?', '!');
         var shortTopic = lessonTopic.Length > 48 ? lessonTopic[..48] + "…" : lessonTopic;
         var lessonNoteWritten = false;
-        if (teachMode)
-        {
-            try
-            {
-                var openArgs = JsonSerializer.Serialize(new
-                {
-                    action = "open",
-                    title = $"Lesson: {shortTopic}",
-                    markdown_content = $"# {shortTopic}\n\n## Key idea\n\n## Steps\n\n## Example\n\n## Recap\n\n",
-                    append = false
-                });
-                var openRes = await _tools.ExecuteAsync(
-                    new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, openArgs),
-                    SafetyMode, ct: ct);
-                Trace($"teach-mode: notepad opened={openRes.Success}");
-            }
-            catch { }
-        }
 
         string? screenshotB64 = null;
         ScreenReadingSnapshot? ocrSnap = null;
@@ -573,7 +554,7 @@ public sealed class OneBrainSession
 
         var fullReply = combinedReply.ToString().Trim();
 
-        // Teach mode opened an outline; if the model never wrote the lesson itself, fill the note with the reply.
+        // Teach mode: if the model never wrote the lesson itself, append it to the note (never replace the user's text).
         if (teachMode && !lessonNoteWritten && fullReply.Length > 0)
         {
             try
@@ -583,7 +564,7 @@ public sealed class OneBrainSession
                     action = "open",
                     title = $"Lesson: {shortTopic}",
                     markdown_content = BuildLessonNote(shortTopic, fullReply),
-                    append = false
+                    append = true
                 });
                 var lessonRes = await _tools.ExecuteAsync(
                     new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, lessonArgs),
@@ -824,9 +805,10 @@ public sealed class OneBrainSession
                 : lower.StartsWith("note ") ? trimmed[5..].Trim()
                 : lower.StartsWith("notepad ") ? trimmed[8..].Trim()
                 : string.Empty; // empty body keeps whatever the note already holds
-            var args = JsonSerializer.Serialize(new { action = "open", title = "Auther Ink Note", markdown_content = body, append = false });
+            // Append with no title: the user's existing note text and title stay put.
+            var args = JsonSerializer.Serialize(new { action = "open", title = string.Empty, markdown_content = body, append = body.Length > 0 });
             call = new ToolCallRequest(id, CanonicalTools.ManageNotepad, args);
-            summary = "Popped out the Ink Notepad and wrote your note.";
+            summary = body.Length > 0 ? "Added your note to the Ink Notepad." : "Opened the Ink Notepad.";
             return true;
         }
 

@@ -562,6 +562,9 @@ public sealed class ReviewFixesTests
         Assert.True(OneBrainSession.TryMatchInstantCommand("note buy milk", out var call, out _));
         using var args = JsonDocument.Parse(call.ArgumentsJson);
         Assert.Equal("buy milk", args.RootElement.GetProperty("markdown_content").GetString());
+        // Adding a note must not wipe or rename what the user already has.
+        Assert.True(args.RootElement.GetProperty("append").GetBoolean());
+        Assert.Equal(string.Empty, args.RootElement.GetProperty("title").GetString());
     }
 
     private static Task<ToolExecutionResult> RunNotepadAsync(

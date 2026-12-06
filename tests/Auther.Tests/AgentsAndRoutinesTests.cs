@@ -212,15 +212,15 @@ public sealed class AgentsAndRoutinesTests
     }
 
     [Fact]
-    public async Task TeachTurn_ModelDidNotWriteNote_ReplacesOutlineWithReply()
+    public async Task TeachTurn_ModelDidNotWriteNote_AppendsLessonWithoutReplacingNote()
     {
         var calls = await RunTeachTurnAsync(SseText("Step one: split the list in half."));
 
-        var last = calls[^1];
-        Assert.Equal("open", last.Action);
-        Assert.Equal("Lesson: teach me binary search", last.Title);
-        Assert.Equal(OneBrainSession.BuildLessonNote("teach me binary search", "Step one: split the list in half."), last.Markdown);
-        Assert.False(last.Append);
+        var lesson = Assert.Single(calls);
+        Assert.Equal("open", lesson.Action);
+        Assert.Equal("Lesson: teach me binary search", lesson.Title);
+        Assert.Equal(OneBrainSession.BuildLessonNote("teach me binary search", "Step one: split the list in half."), lesson.Markdown);
+        Assert.True(lesson.Append);
     }
 
     [Fact]
