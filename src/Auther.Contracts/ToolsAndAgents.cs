@@ -78,6 +78,9 @@ public sealed record SpawnAgentRequestInfo(
 /// <summary>A job Auther suggests for today, from the user's recent prompts.</summary>
 public sealed record TaskSuggestion(string Id, string Title, string Why, string Plan, bool Daily);
 
+/// <summary>A named, reusable background agent the user can start again from the Work Shelf.</summary>
+public sealed record AgentTemplate(string Id, string Name, string Blurb, string Goal);
+
 public sealed record GuideStep(
     string Instruction,
     NormalizedPoint? Target = null,

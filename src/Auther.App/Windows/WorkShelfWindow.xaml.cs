@@ -36,6 +36,7 @@ public sealed partial class WorkShelfWindow : Window
         JobCountPill.Text = $"{jobs.Count} {(jobs.Count == 1 ? "job" : "jobs")}";
 
         RenderApprovals(approvals);
+        RenderTemplates();
         RenderRoutines();
         RenderJobs(jobs);
     }
@@ -288,11 +289,65 @@ public sealed partial class WorkShelfWindow : Window
                 if (Directory.Exists(job.WorkspacePath))
                     Process.Start(new ProcessStartInfo("explorer.exe", job.WorkspacePath) { UseShellExecute = true });
             };
-            footer.Children.Add(openWsBtn);
+            var footerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
+            if (job.Status == AgentJobStatus.Completed)
+            {
+                var saveBtn = new Button
+                {
+                    Content = "Save as agent",
+                    Style = (Style)Application.Current.Resources["GelPillButtonStyle"],
+                    Padding = new Thickness(10, 3, 10, 3),
+                    FontSize = 11
+                };
+                saveBtn.Click += (_, _) =>
+                {
+                    var blurb = job.Summary ?? job.Goal;
+                    _app.Database.SaveAgentTemplate(new AgentTemplate(Guid.NewGuid().ToString("N")[..8], job.Title,
+                        blurb.Length > 90 ? blurb[..90] + "…" : blurb, job.Goal));
+                    RefreshShelf();
+                };
+                footerButtons.Children.Add(saveBtn);
+            }
+            openWsBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            footerButtons.Children.Add(openWsBtn);
+            footer.Children.Add(footerButtons);
             stack.Children.Add(footer);
 
             card.Child = stack;
             JobsContainer.Children.Add(card);
+        }
+    }
+
+    private void RenderTemplates()
+    {
+        TemplatesContainer.Children.Clear();
+        var templates = _app.Database.LoadAgentTemplates();
+        TemplatesSection.Visibility = templates.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var t in templates)
+        {
+            var start = new Button { Content = "Start now", Style = (Style)Application.Current.Resources["IceGelPillButtonStyle"], Padding = new Thickness(10, 3, 10, 3), FontSize = 11 };
+            start.Click += async (_, _) => { try { await RunGoalAsync(t.Goal, t.Name); } catch { } };
+            var remove = new Button { Content = "Remove", Style = (Style)Application.Current.Resources["GelPillButtonStyle"], Padding = new Thickness(10, 3, 10, 3), FontSize = 11 };
+            remove.Click += (_, _) => { _app.Database.DeleteAgentTemplate(t.Id); RefreshShelf(); };
+            TemplatesContainer.Children.Add(new Border
+            {
+                Width = 220,
+                Background = new SolidColorBrush(Color.FromArgb(255, 24, 24, 29)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(255, 44, 44, 52)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = new StackPanel
+                {
+                    Spacing = 6,
+                    Children =
+                    {
+                        new TextBlock { Text = t.Name, Foreground = new SolidColorBrush(Color.FromArgb(255, 245, 245, 247)), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                        new TextBlock { Text = t.Blurb, Foreground = new SolidColorBrush(Color.FromArgb(255, 165, 165, 175)), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, MaxLines = 2, Height = 32 },
+                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { start, remove } }
+                    }
+                }
+            });
         }
     }
 
@@ -339,12 +394,12 @@ public sealed partial class WorkShelfWindow : Window
         catch { }
     }
 
-    private async Task RunGoalAsync(string goal)
+    private async Task RunGoalAsync(string goal, string? title = null)
     {
         LaunchJobButton.IsEnabled = false;
         try
         {
-            var title = goal.Length > 40 ? goal[..40] + "…" : goal;
+            title ??= goal.Length > 40 ? goal[..40] + "…" : goal;
             _ = _app.OneBrain.SpeakNaturallyAsync($"Starting background job: {title}", _app.ActiveProfile);
             var job = await _app.Jobs.StartJobAsync(_app.ActiveProfile, title, goal, _app.OneBrain.SafetyMode);
             RefreshShelf();

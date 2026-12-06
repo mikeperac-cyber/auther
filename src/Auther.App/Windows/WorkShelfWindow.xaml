@@ -90,6 +90,14 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Ready-to-start agents (saved from finished jobs and accepted ideas) -->
+                    <StackPanel x:Name="TemplatesSection" Spacing="8" Visibility="Collapsed">
+                        <TextBlock Text="Ready to start" FontSize="13" FontWeight="SemiBold" Foreground="#C8C8D0" />
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                            <StackPanel x:Name="TemplatesContainer" Orientation="Horizontal" Spacing="10" Padding="0,0,0,8" />
+                        </ScrollViewer>
+                    </StackPanel>
+
                     <!-- Pending Approvals Section -->
                     <StackPanel Spacing="8">
                         <Grid>

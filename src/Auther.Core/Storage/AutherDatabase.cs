@@ -226,6 +226,30 @@ public sealed class AutherDatabase : IDisposable
         return dict;
     }
 
+    public void SaveAgentTemplate(AgentTemplate template) =>
+        SaveMemory($"template:{template.Id}", JsonSerializer.Serialize(template));
+
+    public IReadOnlyList<AgentTemplate> LoadAgentTemplates()
+    {
+        var list = new List<AgentTemplate>();
+        foreach (var (key, json) in LoadAllMemory())
+        {
+            if (!key.StartsWith("template:", StringComparison.Ordinal)) continue;
+            try { if (JsonSerializer.Deserialize<AgentTemplate>(json) is { } t) list.Add(t); }
+            catch (JsonException) { }
+        }
+        return list.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public void DeleteAgentTemplate(string id)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM standing_memory WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", $"template:{id}");
+        cmd.ExecuteNonQuery();
+    }
+
     private const string RecentPromptsKey = "recent:prompts";
 
     /// <summary>Keeps the user's 30 newest prompts (200 chars each), newest first, for daily suggestions.</summary>

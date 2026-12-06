@@ -12,6 +12,28 @@ namespace Auther.Tests;
 public sealed class AgentsAndRoutinesTests
 {
     [Fact]
+    public void AgentTemplates_RoundTripAndDelete()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"auther-tpl-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var db = new AutherDatabase(dbPath);
+            db.SaveAgentTemplate(new AgentTemplate("b", "Morning digest", "Headlines", "Summarise top headlines"));
+            db.SaveAgentTemplate(new AgentTemplate("a", "Tidy downloads", "Sort files", "Sort Downloads by type"));
+
+            Assert.Equal(["Morning digest", "Tidy downloads"], db.LoadAgentTemplates().Select(t => t.Name));
+
+            db.DeleteAgentTemplate("b");
+
+            Assert.Equal("a", Assert.Single(db.LoadAgentTemplates()).Id);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    [Fact]
     public void JobWorkspaceManager_CreatesPersistentWorkspaceStructure()
     {
         var root = Path.Combine(Path.GetTempPath(), $"auther-jobs-{Guid.NewGuid():N}");

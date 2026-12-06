@@ -752,6 +752,7 @@ public sealed partial class ArcNotchWindow : Window
         _app.Suggestions.Dismiss(idea.Id);
         if (row.Parent is Panel p) p.Children.Remove(row);
         if (idea.Daily) _app.Routines.CreateRoutine(idea.Title, idea.Plan, "daily");
+        _app.Database.SaveAgentTemplate(new AgentTemplate(idea.Id, idea.Title, idea.Why, idea.Plan));
         _ = _app.Jobs.StartJobAsync(_app.ActiveProfile, idea.Title, idea.Plan, _app.OneBrain.SafetyMode);
         AddActivityRow("\uE768", $"Started {idea.Title}", Color.FromArgb(255, 211, 240, 220), Color.FromArgb(255, 29, 90, 51));
     }
