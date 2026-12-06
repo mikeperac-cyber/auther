@@ -654,6 +654,20 @@ public sealed partial class ArcNotchWindow : Window
         return SubmitAskAsync();
     }
 
+    /// <summary>Replaces the streamed reply bubble with one short bubble per step (answer first).</summary>
+    private void ShowReplyAsSteps(string reply)
+    {
+        var chunks = Auther.Core.OneBrain.ReplyChunker.Split(reply);
+        if (chunks.Count < 2)
+        {
+            if (_streamingBubbleText is null) AddSpeechBubble(reply, isUser: false);
+            return;
+        }
+        if (_streamingBubbleText?.Parent is Border streamed) BubblesStack.Children.Remove(streamed);
+        _streamingBubbleText = null;
+        foreach (var chunk in chunks) AddSpeechBubble(chunk, isUser: false);
+    }
+
     private void ShowReplyActions(string? replyText)
     {
         _lastReplyText = replyText;
@@ -712,9 +726,9 @@ public sealed partial class ArcNotchWindow : Window
         try
         {
             var reply = await _app.OneBrain.AskAsync(_app.ActiveProfile, prompt, includeScreenContext: true, speakReply: _app.OneBrain.VoiceOutputEnabled);
-            if (_streamingBubbleText is null && !string.IsNullOrWhiteSpace(reply))
-                AddSpeechBubble(reply, isUser: false);
-            ShowReplyActions(!string.IsNullOrWhiteSpace(reply) ? reply : _streamingBubbleText?.Text);
+            var full = !string.IsNullOrWhiteSpace(reply) ? reply : _streamingBubbleText?.Text;
+            if (!string.IsNullOrWhiteSpace(full)) ShowReplyAsSteps(full);
+            ShowReplyActions(full);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
