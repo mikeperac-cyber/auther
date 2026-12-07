@@ -10,6 +10,8 @@ public interface ISecretStore
 public interface IScreenCaptureService
 {
     DisplayInfo GetPrimaryDisplay();
+    /// <summary>Display under the mouse cursor (fallback: primary). Agent perception/actions target this display.</summary>
+    DisplayInfo GetActiveDisplay();
     IReadOnlyList<DisplayInfo> GetDisplays();
     Task<(string Base64Jpeg, int Width, int Height, DisplayInfo Display)> CaptureScreenAsync(
         int maxEdgePx = 1280,
@@ -26,6 +28,8 @@ public interface IUiaService
 public interface IScreenReaderService
 {
     Task<ScreenReadingSnapshot> ReadScreenAsync(CancellationToken ct = default);
+    /// <summary>Read a new screen observation even when a recent cached snapshot is available.</summary>
+    Task<ScreenReadingSnapshot> ReadFreshScreenAsync(CancellationToken ct = default) => ReadScreenAsync(ct);
     Task<NormalizedRect?> FindTextBoundsAsync(string query, CancellationToken ct = default);
 }
 

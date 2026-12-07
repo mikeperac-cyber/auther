@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,25 +18,22 @@ public sealed class Win32InputService : IInputService
     public void ClickAt(NormalizedPoint norm, DisplayInfo display, string button = "left")
     {
         var pt = CoordinateMath.NormToPixel(norm, display);
-        SetCursorPos(pt.X, pt.Y);
+        if (!SetCursorPos(pt.X, pt.Y))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SetCursorPos failed before click delivery.");
         Thread.Sleep(15);
 
         switch (button.ToLowerInvariant())
         {
             case "right":
-                SendMouseEvent(MOUSEEVENTF_RIGHTDOWN);
-                SendMouseEvent(MOUSEEVENTF_RIGHTUP);
+                SendMouseClick(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
                 break;
             case "double":
-                SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-                SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                SendMouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
                 Thread.Sleep(55);
-                SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-                SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                SendMouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
                 break;
             default:
-                SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-                SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                SendMouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
                 break;
         }
     }
@@ -44,19 +42,23 @@ public sealed class Win32InputService : IInputService
     {
         var p0 = CoordinateMath.NormToPixel(from, display);
         var p1 = CoordinateMath.NormToPixel(to, display);
-        SetCursorPos(p0.X, p0.Y);
+        if (!SetCursorPos(p0.X, p0.Y))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SetCursorPos failed before drag.");
         Thread.Sleep(25);
-        SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
-        const int steps = 16;
+        var down = new INPUT { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN } } };
+        if (SendInput(1, [down], Marshal.SizeOf<INPUT>()) != 1)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SendInput rejected the drag's button press.");
+        const int steps = 12;
         for (var i = 1; i <= steps; i++)
         {
             var t = i / (double)steps;
             var ix = (int)Math.Round(p0.X + (p1.X - p0.X) * t);
             var iy = (int)Math.Round(p0.Y + (p1.Y - p0.Y) * t);
             SetCursorPos(ix, iy);
-            Thread.Sleep(10);
+            Thread.Sleep(8);
         }
-        SendMouseEvent(MOUSEEVENTF_LEFTUP);
+        if (!SendMouseReleaseOnly(MOUSEEVENTF_LEFTUP))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SendInput rejected the drag's button release.");
     }
 
     public void TypeText(string text)
@@ -77,7 +79,8 @@ public sealed class Win32InputService : IInputService
             });
         }
         var arr = inputs.ToArray();
-        SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        var inserted = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        EnsureKeyboardInserted(inserted, (uint)arr.Length, [], SendKeyReleaseOnly, Marshal.GetLastWin32Error());
     }
 
     public void SendHotkeys(IReadOnlyList<string> keys)
@@ -93,7 +96,8 @@ public sealed class Win32InputService : IInputService
             inputs.Add(KeyInput(vks[i], true));
 
         var arr = inputs.ToArray();
-        SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        var inserted = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        EnsureKeyboardInserted(inserted, (uint)arr.Length, vks, SendKeyReleaseOnly, Marshal.GetLastWin32Error());
     }
 
     public void Scroll(DisplayInfo display, NormalizedPoint? hoverAt, string direction, int notches)
@@ -180,14 +184,73 @@ public sealed class Win32InputService : IInputService
         return SetForegroundWindow(matched);
     }
 
-    private static void SendMouseEvent(uint flags)
+    private static void SendMouseClick(uint downFlag, uint upFlag)
+    {
+        var inputs = new[]
+        {
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new InputUnion { mi = new MOUSEINPUT { dwFlags = downFlag } }
+            },
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new InputUnion { mi = new MOUSEINPUT { dwFlags = upFlag } }
+            }
+        };
+        var inserted = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        EnsureClickPairInserted(inserted, (uint)inputs.Length, upFlag, SendMouseReleaseOnly,
+            Marshal.GetLastWin32Error());
+    }
+
+    internal static void EnsureClickPairInserted(
+        uint inserted,
+        uint requested,
+        uint releaseFlag,
+        Func<uint, bool> releaseOnly,
+        int nativeError)
+    {
+        if (inserted == requested) return;
+
+        // SendInput can insert the down event but reject the up event. Best-effort release only
+        // that button; never replay the click pair because its first event may already have acted.
+        if (requested == 2 && inserted == 1)
+        {
+            try { releaseOnly(releaseFlag); }
+            catch { /* Preserve the original partial-delivery failure. */ }
+        }
+
+        throw new Win32Exception(nativeError,
+            $"SendInput inserted {inserted} of {requested} mouse events; the click was not retried.");
+    }
+
+    internal static void EnsureKeyboardInserted(
+        uint inserted, uint requested, IReadOnlyList<ushort> heldVks, Func<ushort, bool> releaseKey, int nativeError)
+    {
+        if (inserted == requested) return;
+
+        // A partly inserted chord can leave modifiers down; release them, never replay the input.
+        foreach (var vk in heldVks)
+        {
+            try { releaseKey(vk); }
+            catch { /* keep the original failure */ }
+        }
+        throw new Win32Exception(nativeError,
+            $"SendInput inserted {inserted} of {requested} keyboard events; input was not retried.");
+    }
+
+    private static bool SendKeyReleaseOnly(ushort vk) =>
+        SendInput(1, [KeyInput(vk, true)], Marshal.SizeOf<INPUT>()) == 1;
+
+    private static bool SendMouseReleaseOnly(uint releaseFlag)
     {
         var input = new INPUT
         {
             type = INPUT_MOUSE,
-            u = new InputUnion { mi = new MOUSEINPUT { dwFlags = flags } }
+            u = new InputUnion { mi = new MOUSEINPUT { dwFlags = releaseFlag } }
         };
-        SendInput(1, [input], Marshal.SizeOf<INPUT>());
+        return SendInput(1, [input], Marshal.SizeOf<INPUT>()) == 1;
     }
 
     private static INPUT KeyInput(ushort vk, bool keyUp) => new()
@@ -196,7 +259,7 @@ public sealed class Win32InputService : IInputService
         u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = keyUp ? KEYEVENTF_KEYUP : 0 } }
     };
 
-    private static ushort MapKeyToVk(string key) => key.Trim().ToLowerInvariant() switch
+    public static ushort MapKeyToVk(string key) => key.Trim().ToLowerInvariant() switch
     {
         "ctrl" or "control" => 0x11,
         "alt" or "menu" => 0x12,
@@ -212,6 +275,12 @@ public sealed class Win32InputService : IInputService
         "up" => 0x26,
         "right" => 0x27,
         "down" => 0x28,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" or "pgup" => 0x21,
+        "pagedown" or "pgdn" => 0x22,
+        "insert" or "ins" => 0x2D,
+        var f when f.Length is 2 or 3 && f[0] == 'f' && int.TryParse(f[1..], out var n) && n is >= 1 and <= 24 => (ushort)(0x6F + n),
         var s when s.Length == 1 && char.IsLetterOrDigit(s[0]) => char.ToUpperInvariant(s[0]),
         _ => 0
     };
@@ -254,7 +323,7 @@ public sealed class Win32InputService : IInputService
         public nint dwExtraInfo;
     }
 
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hWnd);

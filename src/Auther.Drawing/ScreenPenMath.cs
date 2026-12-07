@@ -9,6 +9,18 @@ namespace Auther.Drawing;
 /// </summary>
 public static class ScreenPenMath
 {
+    /// <summary>
+    /// A display's rectangle in DIPs inside an overlay window that spans all monitors. XAML lays the
+    /// whole window out at one rasterization scale, so every display converts with that scale.
+    /// </summary>
+    public static (double X, double Y, double Width, double Height) DisplayDipRect(
+        DisplayInfo display, int unionMinX, int unionMinY, double windowScale)
+    {
+        var scale = Math.Max(1.0, windowScale);
+        return ((display.OriginX - unionMinX) / scale, (display.OriginY - unionMinY) / scale,
+            display.WidthPx / scale, display.HeightPx / scale);
+    }
+
     public static double EaseOutCubic(double t)
     {
         t = Math.Clamp(t, 0.0, 1.0);

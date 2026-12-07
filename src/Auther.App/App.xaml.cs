@@ -224,10 +224,10 @@ public sealed partial class App : Application
         _notchWindow.Activate();
 
         ToolExecutor.CursorActionRequested += (_, act) =>
-            CompanionCursor.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(act.Target, act.Label));
+            CompanionCursor.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(act.Target, act.Label, 1500, act.Display));
 
-        ToolExecutor.NotepadCommand += (_, cmd) =>
-            _notchWindow.DispatcherQueue.TryEnqueue(() => HandleNotepadCommand(cmd.Action, cmd.Title, cmd.Markdown, cmd.Append));
+        ToolExecutor.NotepadCommand = (action, title, markdown, append) =>
+            DispatchNotepadCommandAsync(action, title, markdown, append);
 
         ToolExecutor.SpawnAgentRequested += (_, info) =>
             _notchWindow.DispatcherQueue.TryEnqueue(() =>
@@ -296,7 +296,7 @@ public sealed partial class App : Application
         ToolExecutor.PinCursorRequested += (_, pin) =>
         {
             Audio.PlayChime("pin");
-            CompanionCursor?.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(pin.Target, pin.Label, pin.HoldMs));
+            CompanionCursor?.DispatcherQueue.TryEnqueue(() => CompanionCursor.FlyToNormalizedTarget(pin.Target, pin.Label, pin.HoldMs, pin.Display));
         };
 
         // Per-turn diagnostics: context timing, per-round stream latency, tool execution.
@@ -393,26 +393,71 @@ public sealed partial class App : Application
 
     public void OpenAndWriteInkNotepad(string title, string markdown, bool append = false)
     {
-        HandleNotepadCommand("open", title, markdown, append);
+        RunNotepadSideEffects(HandleNotepadCommand("open", title, markdown, append));
     }
 
-    private void HandleNotepadCommand(string action, string title, string markdown, bool append)
+    private Task DispatchNotepadCommandAsync(string action, string title, string markdown, bool append)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatcher = _notchWindow?.DispatcherQueue;
+        if (dispatcher is null || !dispatcher.TryEnqueue(() =>
+        {
+            Action? effects;
+            try
+            {
+                effects = HandleNotepadCommand(action, title, markdown, append);
+                completion.TrySetResult(true);
+            }
+            catch (Exception ex)
+            {
+                completion.TrySetException(ex);
+                return;
+            }
+
+            RunNotepadSideEffects(effects);
+        }))
+        {
+            completion.TrySetException(new InvalidOperationException("The notepad UI dispatcher rejected the update."));
+        }
+        return completion.Task;
+    }
+
+    private Action? HandleNotepadCommand(string action, string title, string markdown, bool append)
     {
         if (action.Equals("close", StringComparison.OrdinalIgnoreCase))
         {
-            InkNotepad?.Close();
+            var closing = InkNotepad;
             InkNotepad = null;
-            return;
+            closing?.Close();
+            return null;
         }
 
-        if (InkNotepad is null)
+        var notepad = InkNotepad;
+        var wasVisible = notepad?.AppWindow.IsVisible ?? false;
+        if (notepad is null)
         {
-            InkNotepad = new InkNotepadWindow(this);
-            InkNotepad.Closed += (_, _) => InkNotepad = null;
+            notepad = new InkNotepadWindow(this);
+            InkNotepad = notepad;
+            notepad.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(InkNotepad, notepad)) InkNotepad = null;
+            };
         }
-        InkNotepad.Activate();
-        if (!string.IsNullOrWhiteSpace(markdown))
-            _ = InkNotepad.WriteAnimatedAsync(title, markdown, append || action.Equals("append", StringComparison.OrdinalIgnoreCase));
+
+        var isAppend = append || action.Equals("append", StringComparison.OrdinalIgnoreCase);
+        // Opening an empty note should leave any existing manual text untouched.
+        var applyAsAppend = isAppend ||
+            action.Equals("open", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(markdown);
+        notepad.ApplyNote(title, markdown, applyAsAppend);
+        if (!wasVisible || !isAppend) notepad.Activate();
+
+        return string.IsNullOrEmpty(markdown) ? null : () => notepad.PlayNoteEffects(markdown);
+    }
+
+    private static void RunNotepadSideEffects(Action? effects)
+    {
+        try { effects?.Invoke(); }
+        catch { }
     }
 
     private async Task AutoDiscoverLocalServerAsync()

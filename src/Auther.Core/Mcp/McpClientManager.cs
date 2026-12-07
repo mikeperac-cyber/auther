@@ -134,7 +134,19 @@ public sealed class McpClientManager : IMcpClientManager
         }
 
         await EnsureHttpHandshakeAsync(server, ct);
-        return await PostHttpRpcAsync(server, rpcPayload, ct);
+        try
+        {
+            return await PostHttpRpcAsync(server, rpcPayload, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Unauthorized)
+        {
+            // MCP servers expire/rotate sessions (404/401 after restart). Drop the stale
+            // handshake state and re-initialize once instead of failing until app restart.
+            _handshaken.TryRemove(server.Id, out _);
+            _httpSessionIds.TryRemove(server.Id, out _);
+            await EnsureHttpHandshakeAsync(server, ct);
+            return await PostHttpRpcAsync(server, rpcPayload, ct);
+        }
     }
 
     private void CaptureSessionId(string serverId, HttpResponseMessage resp)

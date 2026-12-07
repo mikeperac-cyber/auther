@@ -43,6 +43,8 @@ public sealed record DrawElement
     /// <summary>HeyClicky-style pacing cue spoken while this mark draws (draw_program steps).</summary>
     public string? Say { get; init; }
     public bool FollowScroll { get; init; } = true;
+    /// <summary>DeviceName of the display this mark belongs to (null = active display at creation).</summary>
+    public string? DisplayName { get; init; }
 }
 
 /// <summary>One step of a speech-paced drawing program: optional narration + marks.</summary>
@@ -94,8 +96,7 @@ public interface IOverlayCanvas : IDisposable
     /// <summary>Append marks without clearing existing ink (speech-paced drawing programs).</summary>
     void AppendElements(IReadOnlyList<DrawElement> elements, string? liveCaption = null);
     void Clear();
-    void FlashClickTarget(NormalizedPoint point, string button = "left");
-    void SetInteractiveRects(IReadOnlyList<PixelRect> rects);
+    void FlashClickTarget(NormalizedPoint point, string button = "left", DisplayInfo? display = null);
     void SetLiveCaption(string? caption);
     void ApplyScrollDelta(ScreenScrollDelta delta);
 }

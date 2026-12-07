@@ -19,7 +19,6 @@ namespace Auther.App.Windows;
 public sealed partial class InkNotepadWindow : Window
 {
     private readonly App _app;
-    private CancellationTokenSource? _writeCts;
     private bool _pinnedTop = true;
     private bool _isClosed;
 
@@ -53,8 +52,6 @@ public sealed partial class InkNotepadWindow : Window
         Closed += (_, _) =>
         {
             _isClosed = true;
-            try { _writeCts?.Cancel(); } catch { }
-            try { _writeCts?.Dispose(); } catch { }
         };
     }
 
@@ -66,37 +63,41 @@ public sealed partial class InkNotepadWindow : Window
         return CoordinateMath.PixelToNorm(pos.X + sz.Width / 2, pos.Y + sz.Height / 3, display);
     }
 
-    public async Task WriteAnimatedAsync(string title, string markdown, bool append)
+    public void ApplyNote(string title, string markdown, bool append)
     {
-        _writeCts?.Cancel();
-        _writeCts = new CancellationTokenSource();
-        var ct = _writeCts.Token;
+        if (_isClosed) throw new ObjectDisposedException(nameof(InkNotepadWindow));
 
-        NoteTitleText.Text = string.IsNullOrWhiteSpace(title) ? "Auther Ink Note" : title;
-        StatusLineText.Text = "Auther is writing…";
-        TagText.Text = "WRITING";
-
-        if (!append)
-            EditorBox.Text = string.Empty;
-        else if (!string.IsNullOrEmpty(EditorBox.Text))
-            EditorBox.Text += "\n\n";
-
-        // Glide the Companion Cursor right over to the floating notepad while writing!
-        _app.CompanionCursor?.FlyToNormalizedTarget(GetWindowCenterNormalized(), "Writing note…", Math.Clamp(markdown.Length * 22 + 900, 1500, 7000));
-        _app.Foley.PlayStrokeFoley(340);
-
-        var chunkSize = markdown.Length > 240 ? 4 : 2;
-        for (var i = 0; i < markdown.Length && !ct.IsCancellationRequested && !_isClosed; i += chunkSize)
+        if (!string.IsNullOrWhiteSpace(title)) NoteTitleText.Text = title;
+        if (append)
         {
-            var len = Math.Min(chunkSize, markdown.Length - i);
-            EditorBox.Text += markdown.Substring(i, len);
-            EditorBox.SelectionStart = EditorBox.Text.Length;
-            try { await Task.Delay(16, ct); } catch (OperationCanceledException) { break; }
+            if (!string.IsNullOrEmpty(markdown))
+            {
+                var current = EditorBox.Text ?? string.Empty;
+                EditorBox.Text = string.IsNullOrEmpty(current) ? markdown : $"{current}\n\n{markdown}";
+            }
         }
+        else
+            EditorBox.Text = markdown;
 
-        if (_isClosed) return;
+        EditorBox.SelectionStart = EditorBox.Text.Length;
+        EditorBox.SelectionLength = 0;
+        // TextChanged doesn't fire for text set before the window loads, so refresh the count here.
+        UpdateWordCount();
         TagText.Text = "INK NOTE";
         StatusLineText.Text = $"Updated {DateTime.Now:t} · Click any swatch to change paper";
+    }
+
+    public void PlayNoteEffects(string markdown)
+    {
+        if (string.IsNullOrEmpty(markdown) || _isClosed) return;
+        try
+        {
+            _app.CompanionCursor?.FlyToNormalizedTarget(GetWindowCenterNormalized(), "Writing note…",
+                Math.Clamp(markdown.Length * 22 + 900, 1500, 7000));
+        }
+        catch { }
+        try { _app.Foley.PlayStrokeFoley(340); }
+        catch { }
     }
 
     private void OnPaperColorClicked(object sender, RoutedEventArgs e)
@@ -113,7 +114,9 @@ public sealed partial class InkNotepadWindow : Window
         }
     }
 
-    private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
+    private void OnEditorTextChanged(object sender, TextChangedEventArgs e) => UpdateWordCount();
+
+    private void UpdateWordCount()
     {
         var text = EditorBox.Text ?? string.Empty;
         var words = text.Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;
@@ -174,7 +177,8 @@ public sealed partial class InkNotepadWindow : Window
             }
             var title = string.IsNullOrWhiteSpace(snap.Foreground.WindowTitle) ? "Screen Capture" : snap.Foreground.WindowTitle;
             var body = string.Join("\n", snap.Lines.Take(40).Select(l => l.Text));
-            await WriteAnimatedAsync($"Screen · {title}", body, append: false);
+            ApplyNote($"Screen · {title}", body, append: false);
+            PlayNoteEffects(body);
         }
         catch { }
     }
@@ -210,7 +214,6 @@ public sealed partial class InkNotepadWindow : Window
 
     private void OnCloseClicked(object sender, RoutedEventArgs e)
     {
-        _writeCts?.Cancel();
         Close();
     }
 

@@ -7,6 +7,28 @@ namespace Auther.Tests;
 
 public sealed class ContractsAndPlatformTests
 {
+    private static readonly DateTimeOffset T0 = new(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+
+    private static ScreenReadingSnapshot OcrSnap(string device) =>
+        new(new ForegroundSignature(nint.Zero, "t", "t", ""), "", [],
+            new DisplayInfo(device, 0, 0, 1920, 1080, 1.0, true), T0);
+
+    [Fact]
+    public void OcrCache_SameDisplayWithinTtl_IsUsable() =>
+        Assert.True(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(2999), "a"));
+
+    [Fact]
+    public void OcrCache_DifferentDisplay_IsNotUsable() =>
+        Assert.False(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(100), "B"));
+
+    [Fact]
+    public void OcrCache_Expired_IsNotUsable() =>
+        Assert.False(WindowsScreenReaderService.IsCacheUsable(OcrSnap("A"), T0, T0.AddMilliseconds(3001), "A"));
+
+    [Fact]
+    public void OcrCache_Null_IsNotUsable() =>
+        Assert.False(WindowsScreenReaderService.IsCacheUsable(null, T0, T0, "A"));
+
     [Fact]
     public void CoordinateMath_ClampsOutOfBoundsAndNaN()
     {
@@ -33,6 +55,19 @@ public sealed class ContractsAndPlatformTests
         var back = CoordinateMath.PixelToNorm(px.X, px.Y, display);
         Assert.InRange(back.X, 249.5, 250.5);
         Assert.InRange(back.Y, 499.5, 500.5);
+    }
+
+    [Fact]
+    public void CoordinateMath_KeepsPointEdgesInsideNegativeOriginDisplayAndPreservesRectEdges()
+    {
+        var display = new DisplayInfo("NEGATIVE", -2560, -900, 2560, 1440, 1.5, false);
+
+        Assert.Equal(new PixelPoint(-2560, -900), CoordinateMath.NormToPixel(new NormalizedPoint(0, 0), display));
+        Assert.Equal(new PixelPoint(-1, 539), CoordinateMath.NormToPixel(new NormalizedPoint(1000, 1000), display));
+        Assert.Equal(new PixelPoint(-1280, -180), CoordinateMath.NormToPixel(new NormalizedPoint(500, 500), display));
+
+        var pixelRect = CoordinateMath.NormRectToPixel(new NormalizedRect(900, 900, 100, 100), display);
+        Assert.Equal(new PixelRect(-256, 396, 256, 144), pixelRect);
     }
 
     [Fact]

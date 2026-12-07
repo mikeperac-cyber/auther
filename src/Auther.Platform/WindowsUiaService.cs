@@ -2,6 +2,10 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Auther.Contracts;
+using FlaUI.Core;
+using FlaUI.Core.Conditions;
+using FlaUI.Core.Definitions;
+using FlaUI.UIA3;
 
 namespace Auther.Platform;
 
@@ -11,6 +15,31 @@ namespace Auther.Platform;
 /// </summary>
 public sealed class WindowsUiaService : IUiaService
 {
+    // UIA scans cross the COM boundary per element and cost tens-to-hundreds of ms; tool calls
+    // within one agent turn re-request the same foreground window's controls repeatedly.
+    private static readonly TimeSpan ControlsTtl = TimeSpan.FromMilliseconds(1500);
+    private readonly object _controlsLock = new();
+    private nint _controlsHwnd;
+    private string _controlsDisplayKey = string.Empty;
+    private IReadOnlyList<UiaElementInfo>? _controlsCache;
+    private DateTimeOffset _controlsCachedAt = DateTimeOffset.MinValue;
+    private int _controlsCapacity;
+
+    // UIA3Automation spins up COM/UIA plumbing per construction; one instance serves all scans.
+    private UIA3Automation? _automation;
+    private UIA3Automation Automation
+    {
+        get
+        {
+            if (_automation is null)
+            {
+                lock (_controlsLock)
+                    _automation ??= new UIA3Automation();
+            }
+            return _automation;
+        }
+    }
+
     public ForegroundSignature GetForegroundSignature()
     {
         var hwnd = GetForegroundWindow();
@@ -28,6 +57,109 @@ public sealed class WindowsUiaService : IUiaService
         var fg = GetForegroundWindow();
         if (fg == nint.Zero) return [];
 
+        var displayKey = $"{display.DeviceName}:{display.OriginX},{display.OriginY}:{display.WidthPx}x{display.HeightPx}";
+        lock (_controlsLock)
+        {
+            if (_controlsCache is { } cached &&
+                _controlsHwnd == fg &&
+                _controlsDisplayKey == displayKey &&
+                _controlsCapacity >= maxControls &&
+                DateTimeOffset.UtcNow - _controlsCachedAt < ControlsTtl)
+            {
+                return maxControls >= cached.Count ? cached : cached.Take(maxControls).ToList();
+            }
+        }
+
+        // Real UI Automation first: it sees inside Chrome/Electron/web content where
+        // EnumChildWindows only finds a single renderer HWND.
+        var uia = TryGetUia3Controls(fg, display, maxControls);
+        if (uia is not { Count: > 0 }) uia = GetWin32ChildControls(fg, display, maxControls);
+
+
+        lock (_controlsLock)
+        {
+            _controlsHwnd = fg;
+            _controlsDisplayKey = displayKey;
+            _controlsCache = uia;
+            _controlsCachedAt = DateTimeOffset.UtcNow;
+            _controlsCapacity = maxControls;
+        }
+        return uia;
+    }
+
+    /// <summary>UIA3 walk of the foreground window's interactive descendants. Returns null on failure
+    /// or when nothing usable is found so the caller can fall back to the Win32 child-window scan.
+    /// FindAll's condition is applied natively; we only pay COM property reads for matches until
+    /// maxControls usable elements are collected.</summary>
+    private IReadOnlyList<UiaElementInfo>? TryGetUia3Controls(nint fgHwnd, DisplayInfo display, int maxControls)
+    {
+        try
+        {
+            var automation = Automation;
+            var root = automation.FromHandle(fgHwnd);
+            if (root is null || root.IsOffscreen) return null;
+
+            var cf = automation.ConditionFactory;
+            ConditionBase cond = cf.ByControlType(InteractiveControlTypes[0]);
+            foreach (var t in InteractiveControlTypes.Skip(1))
+                cond = cond.Or(cf.ByControlType(t));
+
+            var found = root.FindAll(TreeScope.Descendants, cond);
+            var results = new List<UiaElementInfo>(Math.Min(maxControls, found.Length));
+            foreach (var el in found)
+            {
+                if (results.Count >= maxControls) break;
+                if (el.IsOffscreen || !el.IsEnabled) continue;
+                var rect = el.BoundingRectangle;
+                var w = rect.Width;
+                var h = rect.Height;
+                if (w < 8 || h < 8) continue;
+
+                var name = el.Name?.Trim() ?? string.Empty;
+                var autoId = el.AutomationId ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(autoId)) continue;
+
+                if (!CoordinateMath.TryPixelRectToNormInDisplay(
+                        new PixelRect(rect.X, rect.Y, w, h), display, out var normBounds))
+                    continue;
+                results.Add(new UiaElementInfo(
+                    Name: string.IsNullOrWhiteSpace(name) ? autoId : name,
+                    ControlType: el.ControlType.ToString(),
+                    AutomationId: autoId,
+                    Bounds: normBounds,
+                    IsEnabled: el.IsEnabled,
+                    IsFocusable: true));
+            }
+            return results;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static readonly ControlType[] InteractiveControlTypes =
+    [
+        ControlType.Button,
+        ControlType.Edit,
+        ControlType.ComboBox,
+        ControlType.CheckBox,
+        ControlType.RadioButton,
+        ControlType.ListItem,
+        ControlType.MenuItem,
+        ControlType.TabItem,
+        ControlType.Hyperlink,
+        ControlType.TreeItem,
+        ControlType.Spinner,
+        ControlType.Slider,
+        ControlType.SplitButton,
+        ControlType.DataItem,
+        ControlType.List,
+        ControlType.Document
+    ];
+
+    private static IReadOnlyList<UiaElementInfo> GetWin32ChildControls(nint fg, DisplayInfo display, int maxControls)
+    {
         var results = new List<UiaElementInfo>(maxControls);
         EnumChildWindows(fg, (child, _) =>
         {
@@ -43,7 +175,9 @@ public sealed class WindowsUiaService : IUiaService
             var cls = ReadClassName(child);
             if (string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(cls)) return true;
 
-            var normBounds = CoordinateMath.PixelRectToNorm(new PixelRect(rect.Left, rect.Top, w, h), display);
+            if (!CoordinateMath.TryPixelRectToNormInDisplay(
+                    new PixelRect(rect.Left, rect.Top, w, h), display, out var normBounds))
+                return true;
             results.Add(new UiaElementInfo(
                 Name: string.IsNullOrWhiteSpace(name) ? cls : name,
                 ControlType: MapClassToControlType(cls),
@@ -59,6 +193,9 @@ public sealed class WindowsUiaService : IUiaService
 
     public string? ReadFocusedTextValue()
     {
+        var uiaValue = TryReadFocusedValueViaUia3();
+        if (!string.IsNullOrWhiteSpace(uiaValue)) return uiaValue;
+
         var fg = GetForegroundWindow();
         if (fg == nint.Zero) return null;
         var threadId = GetWindowThreadProcessId(fg, out _);
@@ -71,6 +208,19 @@ public sealed class WindowsUiaService : IUiaService
         var sb = new StringBuilder(len + 1);
         SendMessage(info.hwndFocus, 0x000D /* WM_GETTEXT */, new nint(sb.Capacity), sb);
         return sb.ToString();
+    }
+
+    /// <summary>UIA ValuePattern on the focused element — works in Chrome/Electron where WM_GETTEXT returns nothing.</summary>
+    private string? TryReadFocusedValueViaUia3()
+    {
+        try
+        {
+            var focused = Automation.FocusedElement();
+            if (focused is null) return null;
+            var value = focused.Patterns.Value.PatternOrDefault?.Value.Value;
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch { return null; }
     }
 
     private static string ReadFocusedControlName(nint fgHwnd)

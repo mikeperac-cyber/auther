@@ -113,12 +113,17 @@ public sealed class AutonomousJobRunner
 
         PersistAndNotify(job);
 
+        var memoryPath = Path.Combine(workspace, ".auther", "memory.md");
+        var memoryBlock = File.Exists(memoryPath)
+            ? $"\nWorkspace memory (.auther/memory.md — keep it updated via create_files_or_code as you learn durable facts):\n{File.ReadAllText(memoryPath)}"
+            : string.Empty;
+
         var messages = new List<ChatMessage>
         {
             new("system", $"""
                 You are an autonomous Auther background agent. Workspace: {workspace}.
                 You have multi-step tool execution: read the screen (read_screen_text), write deliverables to {Path.Combine(workspace, "output")} via create_files_or_code, open Ink Notes, invoke MCP integrations, or browse Chrome.
-                Never claim an action succeeded unless a tool confirmed it. Conclude with a crisp executive summary.
+                Never claim an action succeeded unless a tool confirmed it. Conclude with a crisp executive summary.{memoryBlock}
                 """),
             new("user", goal)
         };

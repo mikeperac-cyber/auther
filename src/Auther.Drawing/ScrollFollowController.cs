@@ -83,6 +83,11 @@ public sealed class ScrollFollowController
                 var mark = _marks[i];
                 if (!mark.Element.FollowScroll) continue;
 
+                // Only shift marks bound to the display that actually scrolled.
+                if (!string.IsNullOrEmpty(mark.Element.DisplayName) &&
+                    !string.Equals(mark.Element.DisplayName, display.DeviceName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 mark.OffsetX += delta.DeltaX;
                 mark.OffsetY += delta.DeltaY;
 

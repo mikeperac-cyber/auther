@@ -9,6 +9,28 @@ namespace Auther.Tests;
 public sealed class DrawingAnd3DTests
 {
     [Fact]
+    public void DisplayDipRect_UsesWindowScaleNotEachDisplaysScale()
+    {
+        // One overlay window spans both monitors and XAML lays it out at the window's single scale.
+        var secondary = new DisplayInfo("SECONDARY", 1920, 0, 1920, 1080, 1.0, false);
+
+        var r = ScreenPenMath.DisplayDipRect(secondary, unionMinX: 0, unionMinY: 0, windowScale: 1.5);
+
+        Assert.Equal(1280, r.X, 3);   // 1280 DIP * 1.5 = physical x 1920, the secondary's left edge
+        Assert.Equal(0, r.Y, 3);
+        Assert.Equal(1280, r.Width, 3);
+        Assert.Equal(720, r.Height, 3);
+    }
+
+    [Fact]
+    public void DisplayDipRect_ClampsWindowScaleBelowOne()
+    {
+        var d = new DisplayInfo("P", 0, 0, 1000, 500, 1.0, true);
+        var r = ScreenPenMath.DisplayDipRect(d, 0, 0, windowScale: 0);
+        Assert.Equal(1000, r.Width, 3);
+    }
+
+    [Fact]
     public void ScreenPenMath_EvaluatesAnimatedStrokeAndNibPose()
     {
         var box = ScreenPenMath.BuildWobblyRect(100, 100, 200, 120);

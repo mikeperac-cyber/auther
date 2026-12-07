@@ -22,3 +22,6 @@ obj/
 
 # Rust (legacy)
 **/target/
+
+# Playwright MCP scratch
+.playwright-mcp/

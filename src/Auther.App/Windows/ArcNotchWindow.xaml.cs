@@ -680,7 +680,7 @@ public sealed partial class ArcNotchWindow : Window
         try
         {
             if (string.IsNullOrWhiteSpace(_lastReplyText)) return;
-            _app.OpenAndWriteInkNotepad("Auther Note", $"**Auther**\n\n{_lastReplyText}", append: false);
+            _app.OpenAndWriteInkNotepad(_app.InkNotepad is null ? "Auther Note" : string.Empty, $"**Auther**\n\n{_lastReplyText}", append: true);
             AddActivityRow("✎", "Saved reply to Ink Note", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
         }
         catch { }
@@ -794,9 +794,13 @@ public sealed partial class ArcNotchWindow : Window
 
     private void OnPopNotepadClicked(object sender, RoutedEventArgs e)
     {
+        // Welcome text only for a fresh note; an open note keeps the user's text.
+        var isNew = _app.InkNotepad is null;
         _app.OpenAndWriteInkNotepad(
-            "Auther Ink Note",
-            "Welcome to Auther's Floating Ink Notepad.\n\n• Click Scan Screen below to OCR-read your desktop straight into this note.\n• Click ▶ Read to hear your notes in Kokoro-82M Studio Neural voice.\n• Switch between 7 pastel paper stocks at the top right or export to Markdown.",
+            isNew ? "Auther Ink Note" : string.Empty,
+            isNew
+                ? "Welcome to Auther's Floating Ink Notepad.\n\n• Click Scan Screen below to OCR-read your desktop straight into this note.\n• Click ▶ Read to hear your notes in Kokoro-82M Studio Neural voice.\n• Switch between 7 pastel paper stocks at the top right or export to Markdown."
+                : string.Empty,
             append: false);
         AddActivityRow("\uE70B", "Popped out Floating Ink Notepad", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
         _ = _app.OneBrain.SpeakNaturallyAsync("Opened your floating Ink Notepad.", _app.ActiveProfile);

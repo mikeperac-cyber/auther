@@ -39,7 +39,12 @@ public sealed record DisplayInfo(
     int WidthPx,
     int HeightPx,
     double ScaleFactor,
-    bool IsPrimary);
+    bool IsPrimary)
+{
+    /// <summary>True when the physical pixel coordinate lies inside this display's bounds.</summary>
+    public bool ContainsPixel(int px, int py) =>
+        px >= OriginX && px < OriginX + WidthPx && py >= OriginY && py < OriginY + HeightPx;
+}
 
 public static class CoordinateMath
 {
@@ -57,15 +62,21 @@ public static class CoordinateMath
     {
         var nx = ClampNorm(norm.X);
         var ny = ClampNorm(norm.Y);
-        var px = display.OriginX + (int)Math.Round((nx / MaxNorm) * Math.Max(1, display.WidthPx));
-        var py = display.OriginY + (int)Math.Round((ny / MaxNorm) * Math.Max(1, display.HeightPx));
+        var maxX = display.OriginX + Math.Max(1, display.WidthPx) - 1;
+        var maxY = display.OriginY + Math.Max(1, display.HeightPx) - 1;
+        var px = Math.Clamp(NormBoundaryToPixel(nx, display.OriginX, display.WidthPx), display.OriginX, maxX);
+        var py = Math.Clamp(NormBoundaryToPixel(ny, display.OriginY, display.HeightPx), display.OriginY, maxY);
         return new PixelPoint(px, py);
     }
 
     public static PixelRect NormRectToPixel(NormalizedRect rect, DisplayInfo display)
     {
+        // Rectangles use edge coordinates for their right/bottom extent, so an edge at 1000 maps
+        // to the exclusive display boundary. Their top-left point remains on an actual pixel.
         var topLeft = NormToPixel(new NormalizedPoint(rect.X, rect.Y), display);
-        var bottomRight = NormToPixel(new NormalizedPoint(rect.X + rect.W, rect.Y + rect.H), display);
+        var bottomRight = new PixelPoint(
+            NormBoundaryToPixel(rect.X + rect.W, display.OriginX, display.WidthPx),
+            NormBoundaryToPixel(rect.Y + rect.H, display.OriginY, display.HeightPx));
         return new PixelRect(
             topLeft.X,
             topLeft.Y,
@@ -87,10 +98,34 @@ public static class CoordinateMath
         return NormalizedRect.Clamped(tl.X, tl.Y, Math.Max(0, br.X - tl.X), Math.Max(0, br.Y - tl.Y));
     }
 
+    /// <summary>
+    /// Converts a physical control rectangle only when it is fully inside the explicitly selected
+    /// display. This avoids clamping a control from another monitor onto this display's edge.
+    /// </summary>
+    public static bool TryPixelRectToNormInDisplay(PixelRect rect, DisplayInfo display, out NormalizedRect normalized)
+    {
+        normalized = default;
+        if (rect.Width <= 0 || rect.Height <= 0) return false;
+
+        var right = (long)rect.X + rect.Width;
+        var bottom = (long)rect.Y + rect.Height;
+        var displayRight = (long)display.OriginX + display.WidthPx;
+        var displayBottom = (long)display.OriginY + display.HeightPx;
+        if (rect.X < display.OriginX || rect.Y < display.OriginY ||
+            right > displayRight || bottom > displayBottom)
+            return false;
+
+        normalized = PixelRectToNorm(rect, display);
+        return true;
+    }
+
     public static double Distance(NormalizedPoint a, NormalizedPoint b)
     {
         var dx = a.X - b.X;
         var dy = a.Y - b.Y;
         return Math.Sqrt(dx * dx + dy * dy);
     }
+
+    private static int NormBoundaryToPixel(double normalized, int origin, int extent) =>
+        origin + (int)Math.Round((ClampNorm(normalized) / MaxNorm) * Math.Max(1, extent));
 }
