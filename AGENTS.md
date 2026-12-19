@@ -7,14 +7,14 @@ Auther is a **WinUI 3 / .NET 10** Windows desktop agent ("screen-aware companion
 | Project | Role |
 |---|---|
 | `src/Auther.Contracts` | DTOs, enums, geometry math, tool contracts, service interfaces |
-| `src/Auther.Core` | `OneBrainSession` ReAct agent loop, `UniversalLlmRouter`, `DesktopToolExecutor` (20 tools), MCP client, safety policy, dictation, jobs/routines |
-| `src/Auther.Platform` | Win32 input/capture helpers, FlaUI UIA3, WinRT OCR, WASAPI audio, DXGI-named GDI capture |
+| `src/Auther.Core` | `OneBrainSession` ReAct agent loop, `UniversalLlmRouter`, `OllamaServerLauncher`, `DesktopToolExecutor` (22 tools), MCP client, safety policy, dictation, jobs/routines |
+| `src/Auther.Platform` | Win32 input helpers, FlaUI UIA3, WinRT OCR, NAudio audio (WaveIn/WaveOut), GDI capture (class name is `DxgiScreenCaptureService`) |
 | `src/Auther.Agents` | `AutonomousJobRunner`, `RoutineScheduler`, `JobWorkspaceManager` |
 | `src/Auther.Drawing` | Pen-stroke math, scroll-follow, overlay state (XAML window renders pixels) |
-| `src/Auther.Drawing3D` | DaVinci 3D explainer scene + D3D/HLSL renderer |
+| `src/Auther.Drawing3D` | DaVinci 3D explainer scene/mesh math + projection/picking; pixels are painted by `Studio3DWindow` as XAML polygons (Vortice/HLSL assets are unused) |
 | `src/Auther.BrowserHost` | Chrome native-messaging host for the bridge |
 | `src/Auther.App` | WinUI 3 shell — notch, settings, overlay/cursor/notepad windows, tray |
-| `tests/Auther.Tests` | xUnit suite (104 tests) — mostly pure logic; a few tests exercise live WinRT OCR, WASAPI and Whisper |
+| `tests/Auther.Tests` | xUnit suite (190 tests) — pure logic and fakes; live OCR/Whisper checks return early if the optional Windows service/model is missing (`AUTHER_SKIP_LIVE_AUDIO=1` skips audio) |
 
 ## Build & test
 
@@ -22,6 +22,7 @@ Auther is a **WinUI 3 / .NET 10** Windows desktop agent ("screen-aware companion
   `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" src/Auther.App/Auther.App.csproj -p:Platform=x64`
 - Library/test projects build fine with plain `dotnet build` / `dotnet test`.
 - `dotnet test tests/Auther.Tests/Auther.Tests.csproj` must stay green.
+- UI smoke check (needs no other Auther running): `powershell -ExecutionPolicy Bypass -File scripts/smoke-studio.ps1`.
 
 ## Coordinate contract
 
@@ -42,7 +43,8 @@ Auther is a **WinUI 3 / .NET 10** Windows desktop agent ("screen-aware companion
 
 - `SafetyPolicyEngine` + 3 modes: `VoiceAuto` (default), `ConfirmEvery`, `TutorOnly`.
 - Read-only/overlay tools allowlisted; MCP tools default-deny unless `readOnlyHint && !destructiveHint` or user-allowlisted.
-- File writes in `Auther\Jobs` workspaces and protected-path checks via `SafetyPath.TryResolveContained`.
+- File writes are contained to Auther's job workspaces: `SafetyPolicyEngine` requires approval for any `project_dir` outside `SafetyPath.AllowedWriteRoots` (default `%LOCALAPPDATA%\Auther\Jobs`), `DesktopToolExecutor` enforces the same unless `preApproved`, and `SafetyPath.TryResolveContained` rejects rooted paths, `..` escapes and junction/symlink redirects.
+- Every tool handler parses arguments via `DesktopToolExecutor.TryParseArgs` (empty/malformed JSON becomes a failed result); the ReAct loop and job runner wrap tool execution so an exception never aborts a turn or leaves a job `Running`.
 - Approvals persist to SQLite; jobs checkpoint conversation state and resume mid-loop.
 
 ## Conventions

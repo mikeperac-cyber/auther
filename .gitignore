@@ -26,4 +26,7 @@ obj/
 # Playwright MCP scratch
 .playwright-mcp/
 
+# Other agent tooling scratch
+.zwork/
+
 TestResults/

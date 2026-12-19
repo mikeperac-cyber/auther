@@ -32,11 +32,14 @@ public sealed partial class McpSection : UserControl
         var matches = IntegrationCatalog.Search(query, category);
         var connectedIds = _app.Database.LoadMcpServers().Where(s => s.Enabled).Select(s => s.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        IntegrationCountText.Text = $"Showing {matches.Count} of {IntegrationCatalog.All.Count} apps";
+        var rendered = matches.Take(60).ToList();
+        IntegrationCountText.Text = rendered.Count < matches.Count
+            ? $"Showing {rendered.Count} of {matches.Count} matches — search to narrow ({IntegrationCatalog.All.Count} apps total)"
+            : $"Showing {matches.Count} of {IntegrationCatalog.All.Count} apps";
         ConnectedAppsBadge.Text = $"{connectedIds.Count} connected";
         IntegrationsHostPanel.Children.Clear();
 
-        foreach (var item in matches.Take(60))
+        foreach (var item in rendered)
         {
             var isConnected = connectedIds.Contains(item.Id);
 
@@ -119,15 +122,47 @@ public sealed partial class McpSection : UserControl
             {
                 try
                 {
-                    var cfg = IntegrationCatalog.ToMcpServerConfig(item) with { Enabled = !isConnected };
+                    // Native/browser entries are not MCP servers; the catalog refuses to synthesise a
+                    // bogus config for them, so explain instead of doing nothing.
+                    if (!item.SupportsMcp)
+                    {
+                        McpStatusText.Text = item.Transport.Equals("browser", StringComparison.OrdinalIgnoreCase)
+                            ? $"{item.Name} uses the Chrome Bridge (not an MCP server); connect the Auther Chrome extension instead."
+                            : $"{item.Name} runs as a native Auther integration and cannot be added as an MCP server.";
+                        return;
+                    }
+                    if (isConnected)
+                    {
+                        _app.Database.SaveMcpServer(IntegrationCatalog.ToMcpServerConfig(item) with { Enabled = false });
+                        await _app.Mcp.RefreshToolsAsync();
+                        McpStatusText.Text = $"Disconnected {item.Name}.";
+                        RenderIntegrationsList();
+                        return;
+                    }
+
+                    var cfg = IntegrationCatalog.ToMcpServerConfig(item) with { Enabled = true };
                     _app.Database.SaveMcpServer(cfg);
-                    McpStatusText.Text = !isConnected
-                        ? $"Connected {item.Name} ({string.Join(", ", item.Capabilities)}) for Voice & Background Agents."
-                        : $"Disconnected {item.Name}.";
+                    // Only paint "Connected" after the server actually answered tools/list.
+                    await _app.Mcp.RefreshToolsAsync();
+                    var error = _app.Mcp.GetLastError(cfg.Id);
+                    if (!string.IsNullOrWhiteSpace(error))
+                    {
+                        _app.Database.SaveMcpServer(cfg with { Enabled = false });
+                        await _app.Mcp.RefreshToolsAsync();
+                        McpStatusText.Text = $"Could not connect {item.Name}: {error}";
+                    }
+                    else
+                    {
+                        var count = _app.Mcp.GetCachedTools().Count(t =>
+                            string.Equals(t.ServerId, cfg.Id, StringComparison.OrdinalIgnoreCase));
+                        McpStatusText.Text = $"Connected {item.Name} — {count} tool(s) discovered for Voice & Background Agents.";
+                    }
                     RenderIntegrationsList();
-                    _ = await _app.Mcp.RefreshToolsAsync();
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    McpStatusText.Text = $"Could not connect {item.Name}: {ex.Message}";
+                }
             };
             Grid.SetColumn(actionBtn, 2);
             row.Children.Add(actionBtn);
@@ -156,7 +191,19 @@ public sealed partial class McpSection : UserControl
                 Enabled: true);
             _app.Database.SaveMcpServer(cfg);
             var tools = await _app.Mcp.RefreshToolsAsync();
-            McpStatusText.Text = $"Connected '{name}' ({transport}). Cached MCP tools: {tools.Count}.";
+            var error = _app.Mcp.GetLastError(cfg.Id);
+            if (!string.IsNullOrWhiteSpace(error))
+            {
+                // Don't leave a broken server enabled to be retried by background refreshes.
+                _app.Database.SaveMcpServer(cfg with { Enabled = false });
+                await _app.Mcp.RefreshToolsAsync();
+                McpStatusText.Text = $"MCP error for '{name}': {error}";
+            }
+            else
+            {
+                McpStatusText.Text = $"Connected '{name}' ({transport}). Cached MCP tools: {tools.Count}.";
+            }
+            RenderIntegrationsList();
         }
         catch (Exception ex) { McpStatusText.Text = $"MCP error: {ex.Message}"; }
     }

@@ -14,6 +14,9 @@ public static class Program
 {
     private const string HostName = "com.auther.browser_host";
     private const string BridgeUrl = "ws://127.0.0.1:47821/bridge/";
+    /// <summary>Chrome caps a single host-to-extension message at 1 MB and kills the port beyond that.</summary>
+    private const int MaxNativeMessageBytes = 1_000_000;
+    private const string ResponseTooLargeJson = "{\"ok\":false,\"error\":\"response too large\"}";
 
     private static string ResolveBridgeUrl()
     {
@@ -42,7 +45,9 @@ public static class Program
         using var ws = new ClientWebSocket();
         try
         {
-            await ws.ConnectAsync(new Uri(ResolveBridgeUrl()), CancellationToken.None);
+            // The bridge is loopback-only: if it does not complete the handshake promptly, it is not serving us.
+            using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await ws.ConnectAsync(new Uri(ResolveBridgeUrl()), connectCts.Token);
         }
         catch
         {
@@ -108,11 +113,29 @@ public static class Program
 
     private static void WriteNativeMessage(string json)
     {
-        var stdout = Console.OpenStandardOutput();
         var bytes = Encoding.UTF8.GetBytes(json);
+        if (bytes.Length > MaxNativeMessageBytes)
+        {
+            // Chrome drops the port when a host message exceeds 1 MB; answer with a small error frame
+            // (same request id when known) so the caller fails fast instead of waiting out its timeout.
+            bytes = Encoding.UTF8.GetBytes(TooLargeReply(json));
+        }
+        var stdout = Console.OpenStandardOutput();
         stdout.Write(BitConverter.GetBytes(bytes.Length));
         stdout.Write(bytes);
         stdout.Flush();
+    }
+
+    private static string TooLargeReply(string oversizedJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(oversizedJson);
+            if (doc.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                return JsonSerializer.Serialize(new { id = id.GetString(), ok = false, error = "response too large" });
+        }
+        catch (JsonException) { }
+        return ResponseTooLargeJson;
     }
 
     private static void RegisterNativeHost(string extensionId)

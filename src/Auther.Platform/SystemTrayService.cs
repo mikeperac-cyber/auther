@@ -66,6 +66,7 @@ public sealed class SystemTrayService : IDisposable
 
             _hwnd = CreateWindowEx(0, className, "AutherTray", 0, 0, 0, 0, 0, new nint(-3) /* HWND_MESSAGE */, nint.Zero, wc.hInstance, nint.Zero);
             if (_hwnd == nint.Zero) return;
+            if (_disposed) return; // Dispose() ran before the window existed: nothing to add
 
             _hIcon = CreateAutherTrayIcon();
             var nid = new NOTIFYICONDATA
@@ -79,14 +80,24 @@ public sealed class SystemTrayService : IDisposable
                 szTip = "Auther — Desktop AI Companion (Alt + Space)"
             };
             Shell_NotifyIcon(NIM_ADD, ref nid);
+            // Dispose() may have run before the window existed (so no WM_DESTROY was posted): then the loop
+            // is skipped and the icon is removed right away instead of living on as a ghost.
 
-            while (GetMessage(out var msg, nint.Zero, 0, 0) > 0)
+            while (!_disposed && GetMessage(out var msg, nint.Zero, 0, 0) > 0)
             {
                 TranslateMessage(ref msg);
                 DispatchMessage(ref msg);
             }
 
+            // Runs on the tray thread, after the message loop: remove the icon and only then destroy it,
+            // so Explorer never keeps a ghost of an icon whose process is gone.
             Shell_NotifyIcon(NIM_DELETE, ref nid);
+            var icon = Interlocked.Exchange(ref _hIcon, nint.Zero);
+            if (icon != nint.Zero)
+            {
+                DestroyIcon(icon);
+            }
+            _hwnd = nint.Zero;
         }
         catch { }
     }
@@ -185,15 +196,22 @@ public sealed class SystemTrayService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        var thread = _thread;
         if (_hwnd != nint.Zero)
         {
             PostMessage(_hwnd, WM_DESTROY, nint.Zero, nint.Zero);
             _hwnd = nint.Zero;
         }
-        if (_hIcon != nint.Zero)
+        // Give the pump thread a moment to run NIM_DELETE; otherwise Explorer keeps a ghost icon.
+        if (thread is { IsAlive: true })
         {
-            DestroyIcon(_hIcon);
-            _hIcon = nint.Zero;
+            try { thread.Join(TimeSpan.FromSeconds(1)); } catch { }
+        }
+        // Fallback when the thread never got to it (it never started, or is stuck).
+        var icon = Interlocked.Exchange(ref _hIcon, nint.Zero);
+        if (icon != nint.Zero)
+        {
+            try { DestroyIcon(icon); } catch { }
         }
     }
 

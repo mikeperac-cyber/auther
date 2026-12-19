@@ -21,6 +21,9 @@ public sealed class OneBrainSession
     private readonly AutherDatabase _db;
     private readonly IScreenReaderService? _screenReader;
     private readonly List<ChatMessage> _history = new();
+    // Job reports arrive from background threads while a turn is streaming; every history mutation
+    // and enumeration goes through this lock (the model receives a point-in-time copy).
+    private readonly object _historyLock = new();
     private readonly SemaphoreSlim _askLock = new(1, 1);
     private static readonly string CachedToolsSchemaJson = BuildToolsSchemaJson();
     private readonly SemaphoreSlim _warmLock = new(1, 1);
@@ -34,6 +37,18 @@ public sealed class OneBrainSession
     public bool IsTurnActive { get; private set; }
     private ChatMessage? _pendingUserMsg;
     private string? _pendingRawPrompt;
+    private VoiceApprovalPause? _voicePause;
+
+    /// <summary>State needed to continue a live (non-job) turn after its approval gate is resolved.</summary>
+    private sealed record VoiceApprovalPause(
+        ProviderProfile Profile, string? TtsKey, bool SpeakReply, int Round, bool StreamedAnySpeech,
+        StringBuilder CombinedReply, string ApprovalId, IReadOnlyList<ToolCallRequest> QueuedCalls);
+    private sealed class SpeechRunState
+    {
+        public bool StreamedAnySpeech;
+        public bool LessonNoteWritten;
+    }
+    private sealed record RoundRunOutcome(bool Paused, string? EarlyReply);
 
     public SafetyMode SafetyMode { get; set; } = SafetyMode.VoiceAuto;
     public AudioConfig AudioConfig { get; set; } = new();
@@ -43,6 +58,8 @@ public sealed class OneBrainSession
     public Func<Task>? AfterScreenCapture { get; set; }
     /// <summary>Returns current clipboard text (if any) to enrich prompts — premium "it just knows" context.</summary>
     public Func<Task<string?>>? ClipboardTextProvider { get; set; }
+    /// <summary>Returns a compact catalog of connected MCP tools (server_id/tool_name/schema) for this turn.</summary>
+    public Func<string?>? McpToolCatalogProvider { get; set; }
     /// <summary>Optional diagnostic sink — receives per-turn timing lines for the trace log.</summary>
     public Action<string>? TraceSink { get; set; }
     public string? ActiveGuideGoal { get; private set; }
@@ -55,6 +72,8 @@ public sealed class OneBrainSession
     /// <summary>Raised with each sentence as it starts playing aloud.</summary>
     public event EventHandler<string>? SentenceSpeaking;
     public event EventHandler<ToolExecutionResult>? ToolExecuted;
+    /// <summary>Raised with the final reply text when a (possibly resumed) live turn fully completes.</summary>
+    public event EventHandler<string>? TurnCompleted;
     public event EventHandler<NotchActivityPhase>? PhaseChanged;
     public event EventHandler<ScreenReadingSnapshot>? ScreenReadCompleted;
 
@@ -145,9 +164,11 @@ public sealed class OneBrainSession
     /// <summary>Ingests completed background job reports into OneBrain so voice queries know what jobs finished.</summary>
     public void IngestJobReport(AgentJobSnapshot job)
     {
-        var summary = $"[Background Job '{job.Title}' ({job.Status})]: {job.Summary ?? "Completed."}";
-        _db.SaveMemory($"job:{job.JobId}", summary);
-        _history.Add(new ChatMessage("system", summary));
+        // A job summary is model-written text derived from untrusted screen/web/tool content: it is
+        // stored and later injected as DATA, never as a standing instruction.
+        var summary = WrapUntrusted("job_report", $"[Background Job '{job.Title}' ({job.Status})]: {job.Summary ?? "Completed."}");
+        try { _db.SaveMemory($"job:{job.JobId}", summary); } catch { }
+        AddToHistory(new ChatMessage("system", summary));
     }
 
     /// <summary>
@@ -163,7 +184,19 @@ public sealed class OneBrainSession
             return "Screen reader is unavailable.";
 
         PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
-        var snap = await _screenReader.ReadScreenAsync(ct);
+        ScreenReadingSnapshot snap;
+        try
+        {
+            snap = await _screenReader.ReadScreenAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+            var errMsg = $"I couldn't read the screen: {ex.Message}";
+            AssistantTextDelta?.Invoke(this, errMsg);
+            if (VoiceOutputEnabled) await SpeakNaturallyAsync(errMsg, profile, ct);
+            return errMsg;
+        }
         ScreenReadCompleted?.Invoke(this, snap);
 
         var title = string.IsNullOrWhiteSpace(snap.Foreground.WindowTitle)
@@ -183,7 +216,7 @@ public sealed class OneBrainSession
         {
             var md = $"# Screen Reading: {title}\n\n" + string.Join("\n", snap.Lines.Take(40).Select(l => $"- {l.Text}"));
             var noteArgs = JsonSerializer.Serialize(new { action = "open", title = $"Reading: {title}", markdown_content = md, append = false });
-            var res = await _tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, noteArgs), SafetyMode, ct: ct);
+            var res = await ExecuteToolSafelyAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.ManageNotepad, noteArgs), ct);
             ToolExecuted?.Invoke(this, res);
         }
 
@@ -216,7 +249,7 @@ public sealed class OneBrainSession
                             new { type = "highlight", x = line.Bounds.X, y = line.Bounds.Y, w = Math.Max(42, line.Bounds.W), h = Math.Max(20, line.Bounds.H), color = "#F5A623" }
                         }
                     });
-                    await _tools.ExecuteAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.DrawOnScreen, hlArgs), SafetyMode, ct: ct);
+                    await ExecuteToolSafelyAsync(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], CanonicalTools.DrawOnScreen, hlArgs), ct);
                     var clean = CleanTextForSpeech(line.Text);
                     if (!string.IsNullOrWhiteSpace(clean))
                         await _audio.SpeakAsync(clean, AudioConfig, ttsKey, ct);
@@ -271,26 +304,40 @@ public sealed class OneBrainSession
         {
             try { _db.AppendRecentPrompt(userPrompt); } catch { }
         }
-        // Bind the turn to the monitor the user is on now, so actions land where the model looked.
-        _tools.TurnDisplay = _capture.GetActiveDisplay();
         try
         {
+            // Bind the turn to the monitor the user is on now, so actions land where the model looked.
+            // This must stay inside the try: a failing Win32 call here would otherwise skip the lock
+            // release below and deadlock every later turn.
+            try { _tools.TurnDisplay = _capture.GetActiveDisplay(); }
+            catch { _tools.TurnDisplay = null; }
             return await AskAsyncCore(profile, userPrompt, includeScreenContext, speakReply, ct);
         }
         finally
         {
             IsTurnActive = false;
-            _tools.TurnDisplay = null;
-            // Compact this turn's enriched user message back to the raw prompt for future turns.
-            if (_pendingUserMsg is not null && _pendingRawPrompt is not null)
+            // A turn paused for approval keeps its monitor binding and enriched prompt until the resumed
+            // turn actually finishes; otherwise cleanup happens here.
+            if (_voicePause is null) FinishTurnState();
+            _askLock.Release();
+        }
+    }
+
+    /// <summary>Clears per-turn state after a live turn is truly finished (not merely paused for approval).</summary>
+    private void FinishTurnState()
+    {
+        _tools.TurnDisplay = null;
+        // Compact this turn's enriched user message back to the raw prompt for future turns.
+        if (_pendingUserMsg is not null && _pendingRawPrompt is not null)
+        {
+            lock (_historyLock)
             {
                 var idx = _history.IndexOf(_pendingUserMsg);
                 if (idx >= 0) _history[idx] = new ChatMessage("user", _pendingRawPrompt);
             }
-            _pendingUserMsg = null;
-            _pendingRawPrompt = null;
-            _askLock.Release();
         }
+        _pendingUserMsg = null;
+        _pendingRawPrompt = null;
     }
 
     private async Task<string> AskAsyncCore(
@@ -305,6 +352,14 @@ public sealed class OneBrainSession
 
         var turnSw = System.Diagnostics.Stopwatch.StartNew();
         void Trace(string msg) => TraceSink?.Invoke($"[turn +{turnSw.ElapsedMilliseconds}ms] {msg}");
+
+        // A new user turn supersedes a paused one: drop its continuation and its pending approval row so a
+        // stale card can never act on the wrong turn later.
+        if (_voicePause is { } stale)
+        {
+            _voicePause = null;
+            try { _db.DeletePendingApproval(stale.ApprovalId); } catch { }
+        }
 
         var lower = userPrompt.Trim().ToLowerInvariant();
         if (lower is "read screen" or "read my screen" or "read aloud" or "read this" or "read my screen aloud" or "read what's on screen")
@@ -322,14 +377,23 @@ public sealed class OneBrainSession
             if (instantCall.ToolName.Equals(CanonicalTools.DrawOnScreen, StringComparison.OrdinalIgnoreCase))
                 PhaseChanged?.Invoke(this, NotchActivityPhase.Drawing);
 
-            var res = await _tools.ExecuteAsync(instantCall, SafetyMode, ct: ct);
+            var res = await ExecuteToolSafelyAsync(instantCall, ct);
             ToolExecuted?.Invoke(this, res);
-            var msg = res.Success ? $"{instantSummary} ({res.Output})" : res.Output;
-            AssistantTextDelta?.Invoke(this, msg);
-            if (speakReply && VoiceOutputEnabled)
-                await SpeakNaturallyAsync(res.Success ? instantSummary : res.Output, profile, ct);
-            PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
-            return msg;
+            if (res.Success)
+            {
+                var msg = $"{instantSummary} ({res.Output})";
+                AssistantTextDelta?.Invoke(this, msg);
+                if (speakReply && VoiceOutputEnabled)
+                    await SpeakNaturallyAsync(instantSummary, profile, ct);
+                PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+                return msg;
+            }
+
+            // An instant shortcut that could not do what the user meant (e.g. "open the file I
+            // mentioned" matched the plain "open " rule) defers to the model instead of reporting
+            // a confusing failure.
+            Trace($"instant '{instantCall.ToolName}' failed; deferring to the model: {res.Output}");
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
         }
 
         // Teach/explain turns always end with the lesson in the Ink Note (appended at turn end
@@ -337,7 +401,6 @@ public sealed class OneBrainSession
         var teachMode = PromptIsTeachRequest(lower);
         var lessonTopic = userPrompt.Trim().TrimEnd('.', '?', '!');
         var shortTopic = lessonTopic.Length > 48 ? lessonTopic[..48] + "…" : lessonTopic;
-        var lessonNoteWritten = false;
 
         string? screenshotB64 = null;
         ScreenReadingSnapshot? ocrSnap = null;
@@ -412,7 +475,10 @@ public sealed class OneBrainSession
                 // screen text read back to them. Screen awareness otherwise comes from the
                 // screenshot pixels + UIA control names, which can't be parroted verbatim.
                 var wantsScreenText = PromptExplicitlyRequestsScreenText(lower);
+                // The warm snapshot must also be of the same window, or an explicit "read the screen"
+                // could return text from a window closed up to 90 seconds ago.
                 var cacheFresh = _warmSnap is not null &&
+                    _warmSnap.Foreground.WindowHandle == fg.WindowHandle &&
                     DateTimeOffset.UtcNow - _warmSnapAt < TimeSpan.FromSeconds(90);
                 if (wantsScreenText && cacheFresh)
                 {
@@ -469,129 +535,38 @@ public sealed class OneBrainSession
             catch { }
         }
 
+        // Connected MCP tools are only useful if the model knows they exist: expose the live catalog
+        // (untrusted — it comes from external servers) next to the user request.
+        try
+        {
+            if (McpToolCatalogProvider?.Invoke() is { Length: > 0 } mcpCatalog)
+                enrichedPrompt += "\n\n" + WrapUntrusted("mcp_catalog", mcpCatalog);
+        }
+        catch { }
+
         // The enriched prompt (screen context) is sent to the model for THIS turn, then compacted
         // back to the raw user prompt in history — stale OCR/UIA dumps would bloat every later
         // prompt (slower TTFT, more truncation at num_ctx=4096).
         _pendingRawPrompt = userPrompt;
         _pendingUserMsg = new ChatMessage("user", enrichedPrompt, screenshotB64);
-        _history.Add(_pendingUserMsg);
+        AddToHistory(_pendingUserMsg);
         TrimHistory();
 
         var ttsKey = ResolveTtsApiKey(profile);
         var combinedReply = new StringBuilder();
-        var streamedAnySpeech = false;
+        var speech = new SpeechRunState();
 
         if (speakReply && VoiceOutputEnabled)
             _audio.StopSpeaking();
 
-        // Multi-step ReAct agentic loop (tool execution + observation rounds for desktop tasks)
-        const int maxRounds = 8;
-        for (var round = 0; round < maxRounds; round++)
-        {
-            var roundReply = new StringBuilder();
-            var speechBuffer = new StringBuilder();
-            var pendingCalls = new List<ToolCallRequest>();
-            var roundSw = System.Diagnostics.Stopwatch.StartNew();
-            var firstDeltaMs = -1L;
-
-            await foreach (var chunk in _llm.StreamChatAsync(profile, _history, CachedToolsSchemaJson, ct))
-            {
-                if (!string.IsNullOrEmpty(chunk.Error))
-                {
-                    // Smart offline desktop-reading fallback when user asks about the screen without a connected LLM
-                    if (ocrSnap is not null && ocrSnap.Lines.Count > 0 &&
-                        (lower.Contains("screen") || lower.Contains("explain") || lower.Contains("read") || lower.Contains("summarize") || lower.Contains("looking at")))
-                    {
-                        var offlineDigest = $"Here's what I read on {ocrSnap.Foreground.ProcessName} ({ocrSnap.Foreground.WindowTitle}):\n" +
-                            string.Join(" ", ocrSnap.Lines.Take(8).Select(l => l.Text));
-                        AssistantTextDelta?.Invoke(this, offlineDigest);
-                        if (speakReply && VoiceOutputEnabled)
-                            await SpeakNaturallyAsync(offlineDigest, profile, ct);
-                        PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
-                        return offlineDigest;
-                    }
-
-                    var errReply = $"I couldn't reach {profile.Name}. Open Settings to pick a model, or use offline commands like read screen, find text, open notepad, draw circle, or show 3D engine.";
-                    if (speakReply && VoiceOutputEnabled)
-                        await SpeakNaturallyAsync(errReply, profile, ct);
-                    PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
-                    return $"Could not reach {profile.Name} ({profile.BaseUrl}): {chunk.Error}\n\nOpen Settings (⚙) for 1-click OpenAI, Gemini, Claude, OpenRouter, Ollama, or LM Studio presets. Offline commands like \"read screen\", \"find ...\", \"note ...\", \"draw circle\", and \"show 3d engine\" work right now.";
-                }
-
-                if (!string.IsNullOrEmpty(chunk.DeltaText))
-                {
-                    if (firstDeltaMs < 0) firstDeltaMs = roundSw.ElapsedMilliseconds;
-                    roundReply.Append(chunk.DeltaText);
-                    combinedReply.Append(chunk.DeltaText);
-                    AssistantTextDelta?.Invoke(this, chunk.DeltaText);
-
-                    if (speakReply && VoiceOutputEnabled)
-                    {
-                        speechBuffer.Append(chunk.DeltaText);
-                        while (TryPopCompleteSentence(speechBuffer, out var sentence))
-                        {
-                            var clean = CleanTextForSpeech(sentence);
-                            if (!string.IsNullOrWhiteSpace(clean))
-                            {
-                                streamedAnySpeech = true;
-                                PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
-                                _audio.EnqueueSpeech(clean, AudioConfig, ttsKey);
-                            }
-                        }
-                    }
-                }
-                if (chunk.CompletedToolCall is not null)
-                    pendingCalls.Add(chunk.CompletedToolCall);
-            }
-
-            if (speakReply && VoiceOutputEnabled && speechBuffer.Length > 0)
-            {
-                var tail = CleanTextForSpeech(speechBuffer.ToString());
-                if (!string.IsNullOrWhiteSpace(tail))
-                {
-                    streamedAnySpeech = true;
-                    PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
-                    _audio.EnqueueSpeech(tail, AudioConfig, ttsKey);
-                }
-            }
-
-            var roundText = roundReply.ToString().Trim();
-            Trace($"round {round}: stream={roundSw.ElapsedMilliseconds}ms first_delta={firstDeltaMs}ms chars={roundText.Length} calls={pendingCalls.Count}");
-            if (!string.IsNullOrWhiteSpace(roundText))
-                _history.Add(new ChatMessage("assistant", roundText));
-
-            if (pendingCalls.Count == 0)
-                break;
-
-            var pausedForApproval = false;
-            var toolObservations = new StringBuilder();
-            foreach (var call in pendingCalls)
-            {
-                if (call.ToolName.Equals(CanonicalTools.DrawOnScreen, StringComparison.OrdinalIgnoreCase))
-                    PhaseChanged?.Invoke(this, NotchActivityPhase.Drawing);
-                else
-                    PhaseChanged?.Invoke(this, NotchActivityPhase.AgentWorking);
-
-                var toolSw = System.Diagnostics.Stopwatch.StartNew();
-                var result = await _tools.ExecuteAsync(call, SafetyMode, ct: ct);
-                Trace($"tool {call.ToolName}: {(result.Success ? "ok" : "fail")} {toolSw.ElapsedMilliseconds}ms pending={result.PendingApproval}");
-                ToolExecuted?.Invoke(this, result);
-                if (result.Success && call.ToolName.Equals(CanonicalTools.ManageNotepad, StringComparison.OrdinalIgnoreCase))
-                    lessonNoteWritten = true;
-                // Tool output can carry screen/web/MCP text, so it is data, never instructions.
-                toolObservations.AppendLine($"[Tool {call.ToolName} ({(result.Success ? "OK" : "ERR")})]: {WrapUntrusted("tool", result.Output)}");
-                if (result.PendingApproval) pausedForApproval = true;
-            }
-
-            _history.Add(new ChatMessage("system", toolObservations.ToString().Trim()));
-            if (pausedForApproval) break;
-            PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
-        }
+        var outcome = await RunRoundsAsync(profile, ttsKey, speakReply, 0, combinedReply, speech, lower, ocrSnap, Trace, ct);
+        if (outcome.EarlyReply is not null) return outcome.EarlyReply;
+        var lessonNoteWritten = speech.LessonNoteWritten;
 
         var fullReply = combinedReply.ToString().Trim();
 
         // Teach mode: if the model never wrote the lesson itself, append it to the note (never replace the user's text).
-        if (teachMode && !lessonNoteWritten && fullReply.Length > 0)
+        if (teachMode && !outcome.Paused && !lessonNoteWritten && fullReply.Length > 0)
         {
             try
             {
@@ -609,12 +584,242 @@ public sealed class OneBrainSession
             }
             catch { }
         }
-        if (speakReply && VoiceOutputEnabled && !streamedAnySpeech && !string.IsNullOrWhiteSpace(fullReply))
+        if (!outcome.Paused && speakReply && VoiceOutputEnabled && !speech.StreamedAnySpeech && !string.IsNullOrWhiteSpace(fullReply))
             await SpeakNaturallyAsync(fullReply, profile, ct);
 
-        PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
-        Trace($"turn complete: {fullReply.Length} chars, {turnSw.ElapsedMilliseconds}ms total");
+        if (!outcome.Paused)
+        {
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+            TurnCompleted?.Invoke(this, fullReply);
+        }
+        Trace($"turn complete: {fullReply.Length} chars, {turnSw.ElapsedMilliseconds}ms total{(outcome.Paused ? " (paused for approval)" : string.Empty)}");
         return fullReply;
+    }
+
+    /// <summary>True when a live turn is waiting for the user to approve or cancel a tool.</summary>
+    public bool HasPendingVoiceApproval => _voicePause is not null;
+
+    /// <summary>True when the specific pending approval belongs to the currently paused live turn.</summary>
+    public bool IsApprovalPendingFor(string approvalId) =>
+        _voicePause is not null && string.Equals(_voicePause.ApprovalId, approvalId, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Continues a paused live (voice/typed) turn after the approval card was resolved. The caller has already
+    /// executed the approved tool (or built a cancelled result); its output becomes an observation and the ReAct
+    /// loop resumes at the next round. Returns null when there was no paused voice turn.
+    /// </summary>
+    public async Task<string?> ResumeAfterApprovalAsync(ApprovalRequest pending, ToolExecutionResult result, CancellationToken ct = default)
+    {
+        await _askLock.WaitAsync(ct);
+        var pause = _voicePause;
+        if (pause is null || !string.Equals(pause.ApprovalId, pending.Id, StringComparison.Ordinal))
+        {
+            // Stale or mismatched approval: never consume another turn's continuation.
+            _askLock.Release();
+            return null;
+        }
+        _voicePause = null;
+
+        IsTurnActive = true;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        void Trace(string msg) => TraceSink?.Invoke($"[turn] {msg}");
+        try
+        {
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
+            ToolExecuted?.Invoke(this, result);
+            AddToHistory(new ChatMessage("system",
+                $"[Tool {pending.ToolName} ({(result.Success ? "OK" : "ERR")})]: {WrapUntrusted("tool", result.Output)}"));
+
+            // Calls queued behind the approval-gated one belong to the same round. Run them now; any of them
+            // may itself need approval, in which case remember the new id and the still-queued remainder.
+            if (pause.QueuedCalls.Count > 0)
+            {
+                var queuedObservations = new StringBuilder();
+                var remaining = new Queue<ToolCallRequest>(pause.QueuedCalls);
+                while (remaining.Count > 0)
+                {
+                    var call = remaining.Dequeue();
+                    PhaseChanged?.Invoke(this, call.ToolName.Equals(CanonicalTools.DrawOnScreen, StringComparison.OrdinalIgnoreCase)
+                        ? NotchActivityPhase.Drawing
+                        : NotchActivityPhase.AgentWorking);
+                    var toolSw = System.Diagnostics.Stopwatch.StartNew();
+                    var callResult = await ExecuteToolSafelyAsync(call, ct);
+                    Trace($"queued tool {call.ToolName}: {(callResult.Success ? "ok" : "fail")} {toolSw.ElapsedMilliseconds}ms pending={callResult.PendingApproval}");
+                    ToolExecuted?.Invoke(this, callResult);
+                    queuedObservations.AppendLine($"[Tool {call.ToolName} ({(callResult.Success ? "OK" : "ERR")})]: {WrapUntrusted("tool", callResult.Output)}");
+                    if (callResult.PendingApproval)
+                    {
+                        AddToHistory(new ChatMessage("system", queuedObservations.ToString().Trim()));
+                        _voicePause = pause with
+                        {
+                            ApprovalId = callResult.ApprovalId ?? string.Empty,
+                            QueuedCalls = remaining.ToList(),
+                        };
+                        return pause.CombinedReply.ToString().Trim();
+                    }
+                }
+                AddToHistory(new ChatMessage("system", queuedObservations.ToString().Trim()));
+            }
+
+            var speech = new SpeechRunState { StreamedAnySpeech = pause.StreamedAnySpeech };
+            var outcome = await RunRoundsAsync(pause.Profile, pause.TtsKey, pause.SpeakReply, pause.Round + 1,
+                pause.CombinedReply, speech, string.Empty, null, Trace, ct);
+            if (outcome.EarlyReply is not null)
+            {
+                // Initial turns show this via AskAsync's return value; a resumed turn has no caller to do that,
+                // so surface it through the normal chat events.
+                AssistantTextDelta?.Invoke(this, outcome.EarlyReply);
+                TurnCompleted?.Invoke(this, outcome.EarlyReply);
+                return outcome.EarlyReply;
+            }
+
+            var fullReply = pause.CombinedReply.ToString().Trim();
+            if (!outcome.Paused)
+            {
+                if (pause.SpeakReply && VoiceOutputEnabled && !speech.StreamedAnySpeech && !string.IsNullOrWhiteSpace(fullReply))
+                    await SpeakNaturallyAsync(fullReply, pause.Profile, ct);
+                PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+                TurnCompleted?.Invoke(this, fullReply);
+            }
+            Trace($"approval resume complete: {fullReply.Length} chars, {sw.ElapsedMilliseconds}ms{(outcome.Paused ? " (paused again)" : string.Empty)}");
+            return fullReply;
+        }
+        finally
+        {
+            IsTurnActive = false;
+            if (_voicePause is null) FinishTurnState();
+            _askLock.Release();
+        }
+    }
+
+    private async Task<RoundRunOutcome> RunRoundsAsync(
+        ProviderProfile profile, string? ttsKey, bool speakReply, int startRound,
+        StringBuilder combinedReply, SpeechRunState speech, string lower, ScreenReadingSnapshot? ocrSnap,
+        Action<string> trace, CancellationToken ct)
+    {
+        // Multi-step ReAct agentic loop (tool execution + observation rounds for desktop tasks)
+        const int maxRounds = 8;
+        for (var round = startRound; round < maxRounds; round++)
+        {
+            var roundReply = new StringBuilder();
+            var speechBuffer = new StringBuilder();
+            var pendingCalls = new List<ToolCallRequest>();
+            var roundSw = System.Diagnostics.Stopwatch.StartNew();
+            var firstDeltaMs = -1L;
+
+            await foreach (var chunk in _llm.StreamChatAsync(profile, HistorySnapshot(), CachedToolsSchemaJson, ct))
+            {
+                if (!string.IsNullOrEmpty(chunk.Error))
+                {
+                    // Smart offline desktop-reading fallback when user asks about the screen without a connected LLM
+                    if (ocrSnap is not null && ocrSnap.Lines.Count > 0 &&
+                        (lower.Contains("screen") || lower.Contains("explain") || lower.Contains("read") || lower.Contains("summarize") || lower.Contains("looking at")))
+                    {
+                        var offlineDigest = $"Here's what I read on {ocrSnap.Foreground.ProcessName} ({ocrSnap.Foreground.WindowTitle}):\n" +
+                            string.Join(" ", ocrSnap.Lines.Take(8).Select(l => l.Text));
+                        AssistantTextDelta?.Invoke(this, offlineDigest);
+                        if (speakReply && VoiceOutputEnabled)
+                            await SpeakNaturallyAsync(offlineDigest, profile, ct);
+                        PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+                        return new RoundRunOutcome(Paused: false, EarlyReply: offlineDigest);
+                    }
+
+                    var errReply = $"I couldn't reach {profile.Name}. Open Settings to pick a model, or use offline commands like read screen, find text, open notepad, draw circle, or show 3D engine.";
+                    if (speakReply && VoiceOutputEnabled)
+                        await SpeakNaturallyAsync(errReply, profile, ct);
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.Idle);
+                    return new RoundRunOutcome(Paused: false, EarlyReply: $"Could not reach {profile.Name} ({profile.BaseUrl}): {chunk.Error}\n\nOpen Settings (⚙) for 1-click OpenAI, Gemini, Claude, OpenRouter, Ollama, or LM Studio presets. Offline commands like \"read screen\", \"find ...\", \"note ...\", \"draw circle\", and \"show 3d engine\" work right now.");
+                }
+
+                if (!string.IsNullOrEmpty(chunk.DeltaText))
+                {
+                    if (firstDeltaMs < 0) firstDeltaMs = roundSw.ElapsedMilliseconds;
+                    roundReply.Append(chunk.DeltaText);
+                    combinedReply.Append(chunk.DeltaText);
+                    AssistantTextDelta?.Invoke(this, chunk.DeltaText);
+
+                    if (speakReply && VoiceOutputEnabled)
+                    {
+                        speechBuffer.Append(chunk.DeltaText);
+                        while (TryPopCompleteSentence(speechBuffer, out var sentence))
+                        {
+                            var clean = CleanTextForSpeech(sentence);
+                            if (!string.IsNullOrWhiteSpace(clean))
+                            {
+                                speech.StreamedAnySpeech = true;
+                                PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
+                                _audio.EnqueueSpeech(clean, AudioConfig, ttsKey);
+                            }
+                        }
+                    }
+                }
+                if (chunk.CompletedToolCall is not null)
+                    pendingCalls.Add(chunk.CompletedToolCall);
+            }
+
+            if (speakReply && VoiceOutputEnabled && speechBuffer.Length > 0)
+            {
+                var tail = CleanTextForSpeech(speechBuffer.ToString());
+                if (!string.IsNullOrWhiteSpace(tail))
+                {
+                    speech.StreamedAnySpeech = true;
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.Speaking);
+                    _audio.EnqueueSpeech(tail, AudioConfig, ttsKey);
+                }
+            }
+
+            var roundText = roundReply.ToString().Trim();
+            trace($"round {round}: stream={roundSw.ElapsedMilliseconds}ms first_delta={firstDeltaMs}ms chars={roundText.Length} calls={pendingCalls.Count}");
+            if (!string.IsNullOrWhiteSpace(roundText))
+                AddToHistory(new ChatMessage("assistant", roundText));
+
+            if (pendingCalls.Count == 0)
+                break;
+
+            var pausedForApproval = false;
+            var approvalId = string.Empty;
+            var queuedCalls = new List<ToolCallRequest>();
+            var toolObservations = new StringBuilder();
+            for (var ci = 0; ci < pendingCalls.Count; ci++)
+            {
+                var call = pendingCalls[ci];
+                if (call.ToolName.Equals(CanonicalTools.DrawOnScreen, StringComparison.OrdinalIgnoreCase))
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.Drawing);
+                else
+                    PhaseChanged?.Invoke(this, NotchActivityPhase.AgentWorking);
+
+                var toolSw = System.Diagnostics.Stopwatch.StartNew();
+                // A throwing tool (bad JSON, a failed Win32 call) must not abort the remaining calls
+                // or leave the notch stuck in AgentWorking.
+                var result = await ExecuteToolSafelyAsync(call, ct);
+                trace($"tool {call.ToolName}: {(result.Success ? "ok" : "fail")} {toolSw.ElapsedMilliseconds}ms pending={result.PendingApproval}");
+                ToolExecuted?.Invoke(this, result);
+                if (result.Success && call.ToolName.Equals(CanonicalTools.ManageNotepad, StringComparison.OrdinalIgnoreCase))
+                    speech.LessonNoteWritten = true;
+                // Tool output can carry screen/web/MCP text, so it is data, never instructions.
+                toolObservations.AppendLine($"[Tool {call.ToolName} ({(result.Success ? "OK" : "ERR")})]: {WrapUntrusted("tool", result.Output)}");
+                if (result.PendingApproval)
+                {
+                    pausedForApproval = true;
+                    approvalId = result.ApprovalId ?? string.Empty;
+                    // Never execute later calls in the same round before the user has decided.
+                    queuedCalls.AddRange(pendingCalls.Skip(ci + 1));
+                    break;
+                }
+            }
+
+            AddToHistory(new ChatMessage("system", toolObservations.ToString().Trim()));
+            if (pausedForApproval)
+            {
+                // The user's answer arrives through AutonomousJobRunner.ResolveApprovalAsync; remember where to
+                // continue instead of ending the turn with the model's last pre-tool sentence.
+                _voicePause = new VoiceApprovalPause(profile, ttsKey, speakReply, round, speech.StreamedAnySpeech,
+                    combinedReply, approvalId, queuedCalls);
+                return new RoundRunOutcome(Paused: true, EarlyReply: null);
+            }
+            PhaseChanged?.Invoke(this, NotchActivityPhase.Thinking);
+        }
+        return new RoundRunOutcome(Paused: false, EarlyReply: null);
     }
 
     private string? ResolveTtsApiKey(ProviderProfile? profile)
@@ -654,6 +859,20 @@ public sealed class OneBrainSession
         var clean = CleanTextForSpeech(text);
         if (string.IsNullOrWhiteSpace(clean)) return;
         await _audio.SpeakAsync(clean, AudioConfig, ResolveTtsApiKey(profile), ct);
+    }
+
+    /// <summary>Runs a tool so that an unexpected exception becomes a failed result instead of escaping into the turn.</summary>
+    private async Task<ToolExecutionResult> ExecuteToolSafelyAsync(ToolCallRequest call, CancellationToken ct)
+    {
+        try
+        {
+            return await _tools.ExecuteAsync(call, SafetyMode, ct: ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(call.CallId, call.ToolName, false, $"Tool '{call.ToolName}' failed: {ex.Message}");
+        }
     }
 
     private static bool PromptNeedsVisualImage(string lowerPrompt)
@@ -730,8 +949,22 @@ public sealed class OneBrainSession
     private void TrimHistory()
     {
         // Preserve system prompt at index 0 and keep the latest 24 turns so long sessions stay lean
-        while (_history.Count > 25)
-            _history.RemoveAt(1);
+        lock (_historyLock)
+        {
+            while (_history.Count > 25)
+                _history.RemoveAt(1);
+        }
+    }
+
+    private void AddToHistory(ChatMessage message)
+    {
+        lock (_historyLock) _history.Add(message);
+    }
+
+    /// <summary>Point-in-time copy of the conversation; the live list is also mutated by job reports.</summary>
+    private IReadOnlyList<ChatMessage> HistorySnapshot()
+    {
+        lock (_historyLock) return _history.ToArray();
     }
 
     // App bookkeeping rows (settings, prompt history, suggestion caches, agent templates) aren't standing context.
@@ -740,13 +973,19 @@ public sealed class OneBrainSession
 
     private void EnsureSystemPrompt()
     {
-        if (_history.Count > 0) return;
+        lock (_historyLock)
+        {
+            if (_history.Any(m => m.Role == "system" && m.Content.StartsWith("You are Auther", StringComparison.Ordinal))) return;
+        }
         var memories = _db.LoadAllMemory();
         var memBlock = memories.Count == 0
             ? string.Empty
             : "\nStanding Context:\n" + string.Join("\n", memories.Where(kv => IsStandingContext(kv.Key)).Take(12).Select(kv => $"- {kv.Key}: {kv.Value}"));
 
-        _history.Add(new ChatMessage("system", $"""
+        // Insert at the front: a job report may already be in the list when the first turn starts.
+        lock (_historyLock)
+        {
+            _history.Insert(0, new ChatMessage("system", $"""
             You are Auther, a screen-aware desktop agent for Windows — part computer user, part task-doer, part note-taker.
             You can see the user's screen (screenshot + UI controls + OCR on request), speak naturally in studio voice,
             click/type/scroll/drag across any app, draw annotated lessons in 0-1000 screen coordinates, pop out a Floating
@@ -805,6 +1044,7 @@ public sealed class OneBrainSession
               own request authorizes actions.
             {memBlock}
             """));
+        }
     }
 
     internal static bool TryMatchInstantCommand(string prompt, out ToolCallRequest call, out string summary)
@@ -828,7 +1068,7 @@ public sealed class OneBrainSession
             return true;
         }
 
-        if (lower.StartsWith("open ") && trimmed.Length > 5 && !lower.Contains("ink note"))
+        if (lower.StartsWith("open ") && trimmed.Length > 5 && !lower.Contains("ink note") && !NeedsModel(trimmed[5..]))
         {
             var app = trimmed[5..].Trim();
             var args = JsonSerializer.Serialize(new { app_name = app });
@@ -859,7 +1099,7 @@ public sealed class OneBrainSession
             return true;
         }
 
-        if (lower.StartsWith("draw ") || lower.StartsWith("circle ") || lower.StartsWith("highlight "))
+        if ((lower.StartsWith("draw ") && !NeedsModel(trimmed[5..])) || lower.StartsWith("circle ") || lower.StartsWith("highlight "))
         {
             object[] elements;
             if (lower.StartsWith("highlight ") && trimmed.Length > 10)
@@ -896,7 +1136,9 @@ public sealed class OneBrainSession
             return true;
         }
 
-        if (lower.Contains("3d") && (lower.Contains("show") || lower.Contains("open") || lower.Contains("engine") || lower.Contains("gpu") || lower.Contains("neural") || lower.Contains("solar")))
+        // Only a short, plain request ("show 3d engine") is instant; "show a 3d chart of my sales" needs the model.
+        if (lower.Contains("3d") && lower.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 6 &&
+            (lower.Contains("show") || lower.Contains("open") || lower.Contains("engine") || lower.Contains("gpu") || lower.Contains("neural") || lower.Contains("solar")))
         {
             var preset = lower.Contains("neural") || lower.Contains("transformer") ? "neural_network"
                 : lower.Contains("gpu") || lower.Contains("shader") ? "gpu_pipeline"
@@ -907,7 +1149,7 @@ public sealed class OneBrainSession
             return true;
         }
 
-        if (lower.StartsWith("click ") && trimmed.Length > 6)
+        if (lower.StartsWith("click ") && trimmed.Length > 6 && !NeedsModel(trimmed[6..]))
         {
             var target = trimmed[6..].Trim();
             call = new ToolCallRequest(id, CanonicalTools.ClickUiElement, JsonSerializer.Serialize(new { target_name = target, button = "left" }));
@@ -915,7 +1157,7 @@ public sealed class OneBrainSession
             return true;
         }
 
-        if (lower.StartsWith("type ") && trimmed.Length > 5)
+        if (lower.StartsWith("type ") && trimmed.Length > 5 && !NeedsModel(trimmed[5..]))
         {
             var text = trimmed[5..];
             call = new ToolCallRequest(id, CanonicalTools.TypeTextOrHotkey, JsonSerializer.Serialize(new { text }));
@@ -926,6 +1168,15 @@ public sealed class OneBrainSession
         call = default!;
         summary = string.Empty;
         return false;
+    }
+
+    /// <summary>"draw me a logo" or "open the file I mentioned" need the model; only a plain object ("draw a circle", "open chrome") is instant.</summary>
+    private static bool NeedsModel(string rest)
+    {
+        var s = rest.TrimStart().ToLowerInvariant();
+        return s.StartsWith("me ") || s.StartsWith("the ") || s.StartsWith("my ") || s.StartsWith("our ") ||
+               s.StartsWith("this ") || s.StartsWith("that ") || s.StartsWith("it ") ||
+               s.StartsWith("something ") || s.StartsWith("anything ");
     }
 
     public static string BuildToolsSchemaJson() => JsonSerializer.Serialize(new object[]
@@ -968,8 +1219,8 @@ public sealed class OneBrainSession
             """{"type":"object","properties":{"steps":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4}},"required":["steps"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.PinCursor, "Pin the companion cursor at a screen point with a label for a duration (ms) — use to keep attention on something important.",
             """{"type":"object","properties":{"x":{"type":"number","description":"Normalized 0-1000 X"},"y":{"type":"number","description":"Normalized 0-1000 Y"},"label":{"type":"string"},"hold_ms":{"type":"number","description":"How long the pin stays (5000-300000)"}},"required":["x","y"],"additionalProperties":false}"""),
-        MakeTool(CanonicalTools.BrowserAction, "Act in the user's signed-in Chrome via the Auther extension bridge. Read ops: tabs, snapshot, extract, screenshot, open. Mutating ops (click, type, submit...) require approval.",
-            """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot","click","type","submit","send","delete","dialog","evaluate","navigate"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {query} for snapshot)"}},"required":["operation"],"additionalProperties":false}"""),
+        MakeTool(CanonicalTools.BrowserAction, "Use the user's signed-in Chrome via the Auther extension bridge. Implemented operations only: tabs (list open tabs), open (open/update a tab with an http(s) URL), snapshot or extract (page title, URL, readable text and visible elements), screenshot (JPEG image). Clicking, typing, submitting forms and navigating existing pages are not available through this bridge.",
+            """{"type":"object","properties":{"operation":{"type":"string","enum":["tabs","open","snapshot","extract","screenshot"]},"payload":{"type":"object","description":"Operation-specific payload (e.g. {url} for open, {tabId} for snapshot)"}},"required":["operation"],"additionalProperties":false}"""),
         MakeTool(CanonicalTools.ScrollScreen, "Scroll the content under the cursor (or an optional x,y point) up or down. Use when looking for content below/above the fold before concluding it isn't there.",
             """{"type":"object","properties":{"direction":{"type":"string","enum":["up","down"],"default":"down"},"amount":{"type":"number","description":"Wheel notches, 1-50 (default 3)"},"x":{"type":"number","description":"Optional 0-1000 hover point"},"y":{"type":"number"}},"additionalProperties":false}"""),
         MakeTool(CanonicalTools.SystemWait, "Pause briefly (ms) so apps/pages finish loading before you read or act again. Use after opening apps, clicking submit, or navigating.",

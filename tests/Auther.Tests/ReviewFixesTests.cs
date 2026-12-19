@@ -963,7 +963,9 @@ public sealed class ReviewFixesTests
             using var studio = new DaVinciStudioRenderer();
             var tools = new DesktopToolExecutor(
                 new FakeCapture(), new FakeUia(), new FakeInput(), new FakeOverlay(),
-                studio, new SafetyPolicyEngine(), new FakeMcp(), new FakeBrowser(), db);
+                studio, new SafetyPolicyEngine { AllowedWriteRoots = [tempDir] }, new FakeMcp(), new FakeBrowser(), db);
+            // The test's temp folder stands in for Auther's job workspace root (policy and executor must agree).
+            tools.AllowedWriteRoots = [tempDir];
 
             var projectDir = Path.Combine(tempDir, "proj");
             var evil = await tools.ExecuteAsync(new ToolCallRequest(
@@ -1054,6 +1056,9 @@ public sealed class ReviewFixesTests
     public void PendingApprovals_ExpireAfterTtlAndFailTheirJobs()
     {
         var dbPath = Path.Combine(Path.GetTempPath(), $"auther-appr-{Guid.NewGuid():N}.db");
+        var originalTtl = AutherDatabase.ApprovalTtl;
+        // The default TTL is days (durable checkpoints survive a lunch break); pin a short one here.
+        AutherDatabase.ApprovalTtl = TimeSpan.FromMinutes(30);
         try
         {
             using var db = new AutherDatabase(dbPath);
@@ -1081,6 +1086,7 @@ public sealed class ReviewFixesTests
         }
         finally
         {
+            AutherDatabase.ApprovalTtl = originalTtl;
             if (File.Exists(dbPath)) File.Delete(dbPath);
         }
     }
@@ -1102,7 +1108,8 @@ public sealed class ReviewFixesTests
         server.Start();
 
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/?token={server.AuthToken}"), CancellationToken.None);
+        using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)); // fail, never hang the suite
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/?token={server.AuthToken}"), connectTimeout.Token);
         await WaitForConnectionAsync(server);
 
         // Issue a request; the fake extension receives it on the socket.
@@ -1139,7 +1146,8 @@ public sealed class ReviewFixesTests
         server.Start();
 
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/?token={server.AuthToken}"), CancellationToken.None);
+        using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)); // fail, never hang the suite
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/bridge/?token={server.AuthToken}"), connectTimeout.Token);
         await WaitForConnectionAsync(server);
 
         var execTask = server.ExecuteAsync("tabs", "{}");

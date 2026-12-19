@@ -16,23 +16,32 @@ public sealed partial class CursorSection : UserControl
         InitializeComponent();
         _initDone = false;
         HideCursorToggle.IsOn = _app.Preferences.HideCursor;
+        ApplySwatchSelection(_app.Preferences.CursorColorHex);
         _initDone = true;
     }
 
     private void OnCursorSwatchClicked(object sender, RoutedEventArgs e)
     {
+        if (sender is Button button && button.Tag is string hex)
+        {
+            ApplySwatchSelection(hex);
+            _app.CompanionCursor?.SetCursorColor(hex);
+            if (_initDone)
+                _app.SavePreferences(_app.Preferences with { CursorColorHex = hex });
+        }
+    }
+
+    /// <summary>Highlights the swatch matching the saved colour so a reopen doesn't always show Red.</summary>
+    private void ApplySwatchSelection(string? hex)
+    {
         var swatches = new[] { SwatchRed, SwatchBlue, SwatchGold, SwatchGreen };
+        var pickedAny = false;
         foreach (var s in swatches)
         {
-            var isPicked = ReferenceEquals(s, sender);
+            var isPicked = !pickedAny && s.Tag is string tag && string.Equals(tag, hex, StringComparison.OrdinalIgnoreCase);
+            if (isPicked) pickedAny = true;
             s.BorderBrush = new SolidColorBrush(isPicked ? Color.FromArgb(255, 144, 184, 255) : Color.FromArgb(255, 44, 44, 50));
             s.BorderThickness = new Thickness(isPicked ? 2 : 1);
-            if (isPicked && s.Tag is string hex)
-            {
-                _app.CompanionCursor?.SetCursorColor(hex);
-                if (_initDone)
-                    _app.SavePreferences(_app.Preferences with { CursorColorHex = hex });
-            }
         }
     }
 

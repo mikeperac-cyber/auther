@@ -13,6 +13,22 @@ namespace Auther.App.Shell;
 /// <summary>Draws tracked pen marks onto a XAML canvas; shared by the screen overlay and the board window.</summary>
 internal static class MarkRenderer
 {
+    private static readonly FontFamily HandFont = new("Segoe Print");
+
+    // One brush per colour (alpha included) instead of a new one per element per frame; the cache is only
+    // touched on the UI thread and stays small: a handful of mark colours times the fade's alpha steps.
+    private static readonly Dictionary<Color, SolidColorBrush> BrushCache = new();
+
+    private static SolidColorBrush Brush(Color color)
+    {
+        if (!BrushCache.TryGetValue(color, out var brush))
+        {
+            brush = new SolidColorBrush(color);
+            BrushCache[color] = brush;
+        }
+        return brush;
+    }
+
     /// <param name="dipRect">The DIP rect (on <paramref name="canvas"/>) that an element's 0–1000 coordinates span.</param>
     /// <param name="pxPerDip">Converts scroll offsets (pixels) to DIPs.</param>
     /// <param name="minTextRefDip">Floor for the height text sizes scale against, so small canvases keep readable text.</param>
@@ -38,7 +54,7 @@ internal static class MarkRenderer
             double ToY(double norm) => oyDip + (CoordinateMath.ClampNorm(norm) / 1000.0) * hDip;
 
             var col = ParseHex(el.Color, (byte)Math.Clamp(opacity * 255.0, 0, 255));
-            var strokeBrush = new SolidColorBrush(col);
+            var strokeBrush = Brush(col);
 
             // Spotlights dim everything beneath them: four slabs around a clear hole (rendered first).
             if (el.Kind == DrawElementKind.Spotlight)
@@ -47,7 +63,7 @@ internal static class MarkRenderer
                 var sy = ToY(el.Y);
                 var sw = Math.Max(30.0, (el.W / 1000.0) * wDip);
                 var sh = Math.Max(30.0, (el.H / 1000.0) * hDip);
-                var dim = new SolidColorBrush(Color.FromArgb((byte)(opacity * 140), 8, 8, 12));
+                var dim = Brush(Color.FromArgb((byte)(opacity * 140), 8, 8, 12));
                 void DimSlab(double x, double y, double w, double h)
                 {
                     if (w <= 0 || h <= 0) return;
@@ -72,7 +88,7 @@ internal static class MarkRenderer
                 var wash = new Border
                 {
                     Width = ww, Height = wh,
-                    Background = new SolidColorBrush(Color.FromArgb((byte)(opacity * 42), col.R, col.G, col.B)),
+                    Background = Brush(Color.FromArgb((byte)(opacity * 42), col.R, col.G, col.B)),
                     IsHitTestVisible = false
                 };
                 Canvas.SetLeft(wash, wx); Canvas.SetTop(wash, wy);
@@ -91,7 +107,7 @@ internal static class MarkRenderer
                 {
                     Text = el.Label,
                     Foreground = strokeBrush,
-                    FontFamily = new FontFamily("Segoe Print"),
+                    FontFamily = HandFont,
                     FontSize = fs,
                     Opacity = opacity,
                     IsHitTestVisible = false
@@ -100,8 +116,8 @@ internal static class MarkRenderer
                 canvas.Children.Add(tb);
                 var underlay = new TextBlock
                 {
-                    Text = el.Label, Foreground = new SolidColorBrush(Color.FromArgb(180, 10, 10, 14)),
-                    FontFamily = new FontFamily("Segoe Print"), FontSize = fs, Opacity = opacity * 0.8,
+                    Text = el.Label, Foreground = Brush(Color.FromArgb(180, 10, 10, 14)),
+                    FontFamily = HandFont, FontSize = fs, Opacity = opacity * 0.8,
                     IsHitTestVisible = false
                 };
                 Canvas.SetLeft(underlay, tx - 1.5); Canvas.SetTop(underlay, ty - 1.5);
@@ -130,7 +146,7 @@ internal static class MarkRenderer
                 var numTb = new TextBlock
                 {
                     Text = digit, Foreground = strokeBrush,
-                    FontFamily = new FontFamily("Segoe Print"), FontSize = fs2,
+                    FontFamily = HandFont, FontSize = fs2,
                     Opacity = opacity, IsHitTestVisible = false
                 };
                 numTb.Measure(new global::Windows.Foundation.Size(512, 256));
@@ -155,8 +171,8 @@ internal static class MarkRenderer
                     Width = animW + 12,
                     Height = hh + 8,
                     CornerRadius = new CornerRadius(7),
-                    Background = new SolidColorBrush(Color.FromArgb((byte)(opacity * 58), col.R, col.G, col.B)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb((byte)(opacity * 210), col.R, col.G, col.B)),
+                    Background = Brush(Color.FromArgb((byte)(opacity * 58), col.R, col.G, col.B)),
+                    BorderBrush = Brush(Color.FromArgb((byte)(opacity * 210), col.R, col.G, col.B)),
                     BorderThickness = new Thickness(3, 1, 1, 1)
                 };
                 Canvas.SetLeft(band, Math.Max(oxDip, hx - 6));
@@ -169,7 +185,7 @@ internal static class MarkRenderer
                 {
                     var tag = new Border
                     {
-                        Background = new SolidColorBrush(Color.FromArgb(238, 22, 22, 24)),
+                        Background = Brush(Color.FromArgb(238, 22, 22, 24)),
                         BorderBrush = strokeBrush,
                         BorderThickness = new Thickness(1.2),
                         CornerRadius = new CornerRadius(9),
@@ -177,7 +193,7 @@ internal static class MarkRenderer
                         Child = new TextBlock
                         {
                             Text = el.Label,
-                            Foreground = new SolidColorBrush(Color.FromArgb(255, 245, 245, 247)),
+                            Foreground = Brush(Color.FromArgb(255, 245, 245, 247)),
                             FontSize = 11.5,
                             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
                         }
@@ -214,7 +230,7 @@ internal static class MarkRenderer
                     Width = 12,
                     Height = 12,
                     Fill = strokeBrush,
-                    Stroke = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255)),
+                    Stroke = Brush(Color.FromArgb(255, 255, 255, 255)),
                     StrokeThickness = 2
                 };
                 Canvas.SetLeft(nibDot, nib.ScreenX - 6);
@@ -229,7 +245,7 @@ internal static class MarkRenderer
                 var anchor = visible[0];
                 var pill = new Border
                 {
-                    Background = new SolidColorBrush(Color.FromArgb(238, 22, 22, 24)),
+                    Background = Brush(Color.FromArgb(238, 22, 22, 24)),
                     BorderBrush = strokeBrush,
                     BorderThickness = new Thickness(1.4),
                     CornerRadius = new CornerRadius(10),
@@ -237,7 +253,7 @@ internal static class MarkRenderer
                     Child = new TextBlock
                     {
                         Text = el.Label,
-                        Foreground = new SolidColorBrush(Color.FromArgb(255, 245, 245, 247)),
+                        Foreground = Brush(Color.FromArgb(255, 245, 245, 247)),
                         FontSize = 12,
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
                     }

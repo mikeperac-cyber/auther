@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Auther.Contracts;
 
@@ -11,7 +12,7 @@ public sealed class WindowsCredentialStore : ISecretStore
     private const uint CredTypeGeneric = 1;
     private const uint CredPersistLocalMachine = 2;
 
-    public void SaveSecret(string keyId, string secretValue)
+    public unsafe void SaveSecret(string keyId, string secretValue)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(keyId);
         var bytes = Encoding.UTF8.GetBytes(secretValue ?? string.Empty);
@@ -36,11 +37,14 @@ public sealed class WindowsCredentialStore : ISecretStore
         }
         finally
         {
+            // Wipe both copies of the plaintext (unmanaged blob, then managed buffer) before releasing them.
+            if (bytes.Length > 0) NativeMemory.Clear((void*)blobPtr, (nuint)bytes.Length);
+            CryptographicOperations.ZeroMemory(bytes);
             Marshal.FreeHGlobal(blobPtr);
         }
     }
 
-    public string? ReadSecret(string keyId)
+    public unsafe string? ReadSecret(string keyId)
     {
         if (string.IsNullOrWhiteSpace(keyId)) return null;
         if (!CredReadW(TargetPrefix + keyId, CredTypeGeneric, 0, out var credPtr))
@@ -52,8 +56,17 @@ public sealed class WindowsCredentialStore : ISecretStore
             if (cred.CredentialBlob == nint.Zero || cred.CredentialBlobSize == 0)
                 return string.Empty;
             var bytes = new byte[cred.CredentialBlobSize];
-            Marshal.Copy(cred.CredentialBlob, bytes, 0, bytes.Length);
-            return Encoding.UTF8.GetString(bytes);
+            try
+            {
+                Marshal.Copy(cred.CredentialBlob, bytes, 0, bytes.Length);
+                return Encoding.UTF8.GetString(bytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+                // Scrub the plaintext Credential Manager handed us before returning it to advapi32.
+                NativeMemory.Clear((void*)cred.CredentialBlob, cred.CredentialBlobSize);
+            }
         }
         finally
         {

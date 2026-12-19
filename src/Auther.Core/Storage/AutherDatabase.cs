@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Auther.Contracts;
 using Microsoft.Data.Sqlite;
 
@@ -8,11 +9,30 @@ public sealed record LearnedCorrection(string Misheard, string Corrected, int Hi
 public sealed record DictationArchiveEntry(string Id, string RawText, string CleanedText, string AppName, DateTimeOffset CreatedAt);
 
 /// <summary>
-/// Local SQLite store for profiles, self-learning dictation vocabulary & archive,
+/// Local SQLite store for profiles, self-learning dictation vocabulary &amp; archive,
 /// OneBrain standing memory, MCP servers/allowlists, and durable resumable agent jobs/approvals.
+/// Every read tolerates a single corrupt row (skipped instead of failing the whole table) and
+/// every stored enum is a name, so adding enum members never remaps existing rows.
 /// </summary>
 public sealed class AutherDatabase : IDisposable
 {
+    /// <summary>Bumped whenever the schema or a stored-JSON format changes; <see cref="InitializeSchema"/> migrates older databases.</summary>
+    public const int SchemaVersion = 1;
+
+    /// <summary>
+    /// Jobs waiting longer than this for an approval are failed. A week (rather than minutes) keeps
+    /// the documented durable-checkpoint behaviour: stepping away must not silently discard a job.
+    /// </summary>
+    public static TimeSpan ApprovalTtl { get; set; } = TimeSpan.FromDays(7);
+
+    private const string ActiveProfileKey = "config:active_profile";
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        // Enums as names (numeric ordinals from older rows still parse).
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     private readonly string _connectionString;
 
     public AutherDatabase(string? dbPath = null)
@@ -36,6 +56,15 @@ public sealed class AutherDatabase : IDisposable
         conn.Open();
         return conn;
     }
+
+    /// <summary>Deserializes one stored row; a corrupt or legacy row is skipped rather than failing the whole table.</summary>
+    private static T? TryReadRow<T>(string json) where T : class
+    {
+        try { return JsonSerializer.Deserialize<T>(json, Json); }
+        catch (JsonException) { return null; }
+    }
+
+    private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);
 
     private void InitializeSchema()
     {
@@ -92,6 +121,16 @@ public sealed class AutherDatabase : IDisposable
             );
             """;
         cmd.ExecuteNonQuery();
+
+        // Schema versioning: a fresh database starts at the current version; an older one is migrated here.
+        cmd.CommandText = "PRAGMA user_version";
+        var current = Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+        if (current < SchemaVersion)
+        {
+            // Version 1 is the initial schema above; future format changes add migration steps before this line.
+            cmd.CommandText = $"PRAGMA user_version = {SchemaVersion}";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     public void SaveProfile(ProviderProfile profile)
@@ -100,23 +139,36 @@ public sealed class AutherDatabase : IDisposable
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "INSERT OR REPLACE INTO provider_profiles (id, json) VALUES ($id, $json)";
         cmd.Parameters.AddWithValue("$id", profile.Id);
-        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(profile));
+        cmd.Parameters.AddWithValue("$json", ToJson(profile));
         cmd.ExecuteNonQuery();
     }
 
+    /// <summary>Profiles in creation order (rowid), so the fallback profile is stable across restarts.</summary>
     public IReadOnlyList<ProviderProfile> LoadProfiles()
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT json FROM provider_profiles";
+        cmd.CommandText = "SELECT json FROM provider_profiles ORDER BY rowid";
         using var reader = cmd.ExecuteReader();
         var list = new List<ProviderProfile>();
         while (reader.Read())
         {
-            var p = JsonSerializer.Deserialize<ProviderProfile>(reader.GetString(0));
-            if (p is not null) list.Add(p);
+            if (TryReadRow<ProviderProfile>(reader.GetString(0)) is { } p) list.Add(p);
         }
         return list;
+    }
+
+    /// <summary>Remembers which profile the user activated so the app comes back on the same model and key after a restart.</summary>
+    public void SaveActiveProfileId(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        SaveMemory(ActiveProfileKey, id.Trim());
+    }
+
+    public string? LoadActiveProfileId()
+    {
+        if (LoadAllMemory().TryGetValue(ActiveProfileKey, out var id) && !string.IsNullOrWhiteSpace(id)) return id.Trim();
+        return null;
     }
 
     public void DeleteProfile(string id)
@@ -155,11 +207,15 @@ public sealed class AutherDatabase : IDisposable
         var list = new List<LearnedCorrection>();
         while (reader.Read())
         {
-            list.Add(new LearnedCorrection(
-                reader.GetString(0),
-                reader.GetString(1),
-                reader.GetInt32(2),
-                DateTimeOffset.Parse(reader.GetString(3))));
+            try
+            {
+                list.Add(new LearnedCorrection(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetInt32(2),
+                    DateTimeOffset.Parse(reader.GetString(3))));
+            }
+            catch { /* one malformed row must not hide the rest of the vocabulary */ }
         }
         return list;
     }
@@ -194,12 +250,16 @@ public sealed class AutherDatabase : IDisposable
         var list = new List<DictationArchiveEntry>();
         while (reader.Read())
         {
-            list.Add(new DictationArchiveEntry(
-                reader.GetString(0),
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                DateTimeOffset.Parse(reader.GetString(4))));
+            try
+            {
+                list.Add(new DictationArchiveEntry(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    DateTimeOffset.Parse(reader.GetString(4))));
+            }
+            catch { /* skip malformed rows */ }
         }
         return list;
     }
@@ -222,12 +282,15 @@ public sealed class AutherDatabase : IDisposable
         cmd.CommandText = "SELECT key, content FROM standing_memory ORDER BY updated_at DESC";
         using var reader = cmd.ExecuteReader();
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        while (reader.Read()) dict[reader.GetString(0)] = reader.GetString(1);
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(0) && !reader.IsDBNull(1)) dict[reader.GetString(0)] = reader.GetString(1);
+        }
         return dict;
     }
 
     public void SaveAgentTemplate(AgentTemplate template) =>
-        SaveMemory($"template:{template.Id}", JsonSerializer.Serialize(template));
+        SaveMemory($"template:{template.Id}", ToJson(template));
 
     public IReadOnlyList<AgentTemplate> LoadAgentTemplates()
     {
@@ -235,8 +298,7 @@ public sealed class AutherDatabase : IDisposable
         foreach (var (key, json) in LoadAllMemory())
         {
             if (!key.StartsWith("template:", StringComparison.Ordinal)) continue;
-            try { if (JsonSerializer.Deserialize<AgentTemplate>(json) is { } t) list.Add(t); }
-            catch (JsonException) { }
+            if (TryReadRow<AgentTemplate>(json) is { } t) list.Add(t);
         }
         return list.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
@@ -258,7 +320,7 @@ public sealed class AutherDatabase : IDisposable
         if (string.IsNullOrWhiteSpace(prompt)) return;
         var trimmed = prompt.Trim();
         var list = LoadRecentPrompts().Prepend(trimmed.Length > 200 ? trimmed[..200] : trimmed).Take(30).ToList();
-        SaveMemory(RecentPromptsKey, JsonSerializer.Serialize(list));
+        SaveMemory(RecentPromptsKey, ToJson(list));
     }
 
     public IReadOnlyList<string> LoadRecentPrompts()
@@ -269,37 +331,27 @@ public sealed class AutherDatabase : IDisposable
     }
 
     public void SaveAudioConfig(AudioConfig config) =>
-        SaveMemory("config:audio", JsonSerializer.Serialize(config));
+        SaveMemory("config:audio", ToJson(config));
 
     public AudioConfig LoadAudioConfig()
     {
         var mem = LoadAllMemory();
         if (mem.TryGetValue("config:audio", out var json))
         {
-            try
-            {
-                var parsed = JsonSerializer.Deserialize<AudioConfig>(json);
-                if (parsed is not null) return parsed;
-            }
-            catch { }
+            if (TryReadRow<AudioConfig>(json) is { } parsed) return parsed;
         }
         return new AudioConfig();
     }
 
     public void SaveAppPreferences(AppPreferences prefs) =>
-        SaveMemory("config:prefs", JsonSerializer.Serialize(prefs));
+        SaveMemory("config:prefs", ToJson(prefs));
 
     public AppPreferences LoadAppPreferences()
     {
         var mem = LoadAllMemory();
         if (mem.TryGetValue("config:prefs", out var json))
         {
-            try
-            {
-                var parsed = JsonSerializer.Deserialize<AppPreferences>(json);
-                if (parsed is not null) return parsed;
-            }
-            catch { }
+            if (TryReadRow<AppPreferences>(json) is { } parsed) return parsed;
         }
         return new AppPreferences();
     }
@@ -310,7 +362,7 @@ public sealed class AutherDatabase : IDisposable
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "INSERT OR REPLACE INTO mcp_servers (id, json) VALUES ($id, $json)";
         cmd.Parameters.AddWithValue("$id", cfg.Id);
-        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(cfg));
+        cmd.Parameters.AddWithValue("$json", ToJson(cfg));
         cmd.ExecuteNonQuery();
     }
 
@@ -323,8 +375,7 @@ public sealed class AutherDatabase : IDisposable
         var list = new List<McpServerConfig>();
         while (reader.Read())
         {
-            var c = JsonSerializer.Deserialize<McpServerConfig>(reader.GetString(0));
-            if (c is not null) list.Add(c);
+            if (TryReadRow<McpServerConfig>(reader.GetString(0)) is { } c) list.Add(c);
         }
         return list;
     }
@@ -358,7 +409,7 @@ public sealed class AutherDatabase : IDisposable
         cmd.CommandText = "INSERT OR REPLACE INTO agent_jobs (job_id, status, json, updated_at) VALUES ($id, $st, $json, $ts)";
         cmd.Parameters.AddWithValue("$id", job.JobId);
         cmd.Parameters.AddWithValue("$st", job.Status.ToString());
-        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(job));
+        cmd.Parameters.AddWithValue("$json", ToJson(job));
         cmd.Parameters.AddWithValue("$ts", job.UpdatedAt.ToString("O"));
         cmd.ExecuteNonQuery();
     }
@@ -372,10 +423,33 @@ public sealed class AutherDatabase : IDisposable
         var list = new List<AgentJobSnapshot>();
         while (reader.Read())
         {
-            var j = JsonSerializer.Deserialize<AgentJobSnapshot>(reader.GetString(0));
-            if (j is not null) list.Add(j);
+            if (TryReadRow<AgentJobSnapshot>(reader.GetString(0)) is { } j) list.Add(j);
         }
         return list;
+    }
+
+    /// <summary>
+    /// Moves every job currently in <paramref name="status"/> to Failed with <paramref name="summary"/> and
+    /// returns the updated snapshots. Used on startup so jobs a crash left Running cannot count forever
+    /// toward the active-job limit.
+    /// </summary>
+    public IReadOnlyList<AgentJobSnapshot> FailJobsInStatus(AgentJobStatus status, string summary)
+    {
+        var updated = new List<AgentJobSnapshot>();
+        foreach (var job in LoadJobs().Where(j => j.Status == status))
+        {
+            var failed = job with
+            {
+                Status = AgentJobStatus.Failed,
+                PendingApprovalId = null,
+                Summary = summary,
+                ConversationStateJson = null,
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            SaveJob(failed);
+            updated.Add(failed);
+        }
+        return updated;
     }
 
     public void SavePendingApproval(ApprovalRequest req)
@@ -385,22 +459,20 @@ public sealed class AutherDatabase : IDisposable
         cmd.CommandText = "INSERT OR REPLACE INTO pending_approvals (approval_id, job_id, json, created_at) VALUES ($id, $jid, $json, $ts)";
         cmd.Parameters.AddWithValue("$id", req.Id);
         cmd.Parameters.AddWithValue("$jid", (object?)req.JobId ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(req));
+        cmd.Parameters.AddWithValue("$json", ToJson(req));
         cmd.Parameters.AddWithValue("$ts", (req.CreatedAt == default ? DateTimeOffset.UtcNow : req.CreatedAt).ToString("O"));
         cmd.ExecuteNonQuery();
     }
 
-    public void DeletePendingApproval(string approvalId)
+    /// <summary>Deletes one approval and returns the number of rows removed. Exactly 1 means this caller won the race against another approval surface.</summary>
+    public int DeletePendingApproval(string approvalId)
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "DELETE FROM pending_approvals WHERE approval_id = $id";
         cmd.Parameters.AddWithValue("$id", approvalId);
-        cmd.ExecuteNonQuery();
+        return cmd.ExecuteNonQuery();
     }
-
-    /// <summary>Pending approvals older than this are expired and their jobs failed.</summary>
-    private static readonly TimeSpan ApprovalTtl = TimeSpan.FromMinutes(30);
 
     public IReadOnlyList<ApprovalRequest> LoadPendingApprovals()
     {
@@ -412,8 +484,7 @@ public sealed class AutherDatabase : IDisposable
         var list = new List<ApprovalRequest>();
         while (reader.Read())
         {
-            var r = JsonSerializer.Deserialize<ApprovalRequest>(reader.GetString(0));
-            if (r is not null) list.Add(r);
+            if (TryReadRow<ApprovalRequest>(reader.GetString(0)) is { } r) list.Add(r);
         }
         return list;
     }
@@ -441,8 +512,7 @@ public sealed class AutherDatabase : IDisposable
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                var j = JsonSerializer.Deserialize<AgentJobSnapshot>(reader.GetString(0));
-                if (j?.PendingApprovalId is not null) staleJobs.Add(j);
+                if (TryReadRow<AgentJobSnapshot>(reader.GetString(0)) is { } j && j.PendingApprovalId is not null) staleJobs.Add(j);
             }
         }
 
@@ -453,7 +523,7 @@ public sealed class AutherDatabase : IDisposable
             {
                 cmd.CommandText = "SELECT COUNT(*) FROM pending_approvals WHERE approval_id = $id";
                 cmd.Parameters.AddWithValue("$id", job.PendingApprovalId);
-                approvalExists = Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+                approvalExists = Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0;
             }
             if (approvalExists) continue;
 
@@ -461,14 +531,14 @@ public sealed class AutherDatabase : IDisposable
             {
                 Status = AgentJobStatus.Failed,
                 PendingApprovalId = null,
-                Summary = "Approval expired before a decision was made.",
+                Summary = $"Approval was not decided within {ApprovalTtl.TotalHours:F0} hours and expired.",
                 ConversationStateJson = null,
                 UpdatedAt = DateTimeOffset.UtcNow
             };
             using var upd = conn.CreateCommand();
             upd.CommandText = "UPDATE agent_jobs SET status = $st, json = $json, updated_at = $ts WHERE job_id = $id";
             upd.Parameters.AddWithValue("$st", updated.Status.ToString());
-            upd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(updated));
+            upd.Parameters.AddWithValue("$json", ToJson(updated));
             upd.Parameters.AddWithValue("$ts", updated.UpdatedAt.ToString("O"));
             upd.Parameters.AddWithValue("$id", updated.JobId);
             upd.ExecuteNonQuery();
@@ -481,7 +551,7 @@ public sealed class AutherDatabase : IDisposable
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "INSERT OR REPLACE INTO agent_routines (routine_id, json) VALUES ($id, $json)";
         cmd.Parameters.AddWithValue("$id", routine.RoutineId);
-        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(routine));
+        cmd.Parameters.AddWithValue("$json", ToJson(routine));
         cmd.ExecuteNonQuery();
     }
 
@@ -494,8 +564,7 @@ public sealed class AutherDatabase : IDisposable
         var list = new List<AgentRoutine>();
         while (reader.Read())
         {
-            var r = JsonSerializer.Deserialize<AgentRoutine>(reader.GetString(0));
-            if (r is not null) list.Add(r);
+            if (TryReadRow<AgentRoutine>(reader.GetString(0)) is { } r) list.Add(r);
         }
         return list;
     }

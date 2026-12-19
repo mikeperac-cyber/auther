@@ -8,8 +8,7 @@
     "nativeMessaging",
     "tabs",
     "tabGroups",
-    "scripting",
-    "activeTab"
+    "scripting"
   ],
   "host_permissions": [
     "<all_urls>"

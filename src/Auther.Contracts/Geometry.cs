@@ -27,10 +27,7 @@ public readonly record struct NormalizedRect(double X, double Y, double W, doubl
 public readonly record struct PixelPoint(int X, int Y);
 
 public readonly record struct PixelRect(int X, int Y, int Width, int Height)
-{
-    public bool Contains(int px, int py) =>
-        px >= X && px <= X + Width && py >= Y && py <= Y + Height;
-}
+{ }
 
 public sealed record DisplayInfo(
     string DeviceName,

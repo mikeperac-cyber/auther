@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$NoLaunch
@@ -6,7 +6,25 @@
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$msbuild = "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\amd64\MSBuild.exe"
+
+function Resolve-MSBuild {
+    # Prefer whatever Visual Studio instance vswhere reports; fall back to well-known paths.
+    $candidates = @()
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+        $found = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' 2>$null | Select-Object -First 1
+        if ($found) { $candidates += $found }
+    }
+    $candidates += @(
+        (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe'),
+        (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\17\Community\MSBuild\Current\Bin\MSBuild.exe'),
+        (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe')
+    )
+    foreach ($candidate in $candidates) { if ($candidate -and (Test-Path $candidate)) { return $candidate } }
+    throw "MSBuild.exe not found. Install Visual Studio with the WinUI 3 workload (or run with -SkipBuild)."
+}
+
+$msbuild = Resolve-MSBuild
 $releaseDir = Join-Path $repoRoot "src\Auther.App\bin\x64\Release\net10.0-windows10.0.22621.0"
 $browserHostDir = Join-Path $repoRoot "src\Auther.BrowserHost\bin\x64\Release\net10.0-windows10.0.22621.0"
 $installRoot = Join-Path $env:LOCALAPPDATA "Auther"
@@ -61,7 +79,6 @@ $exePath = Join-Path $installDir "Auther.App.exe"
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = @(
     (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Auther.lnk"),
-    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AetherCursor.lnk"),
     (Join-Path $env:USERPROFILE "Desktop\Auther.lnk")
 )
 foreach ($lnkPath in $shortcuts) {
@@ -69,7 +86,7 @@ foreach ($lnkPath in $shortcuts) {
     $sc.TargetPath = $exePath
     $sc.WorkingDirectory = $installDir
     $sc.IconLocation = "$exePath,0"
-    $sc.Description = "Auther — Native Windows Desktop-Reading AI Companion"
+    $sc.Description = "Auther - Native Windows Desktop-Reading AI Companion"
     $sc.Save()
 }
 

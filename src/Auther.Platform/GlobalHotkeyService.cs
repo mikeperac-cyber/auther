@@ -22,9 +22,12 @@ public sealed class GlobalHotkeyService : IDisposable
     private const uint VK_ESCAPE = 0x1B;
     private const uint VK_SPACE = 0x20;
     private const uint VK_MENU = 0x12;      // Alt
-    private const uint VK_CONTROL = 0x11;  // either Ctrl
+    private const uint VK_LCONTROL = 0xA2;
     private const uint VK_LWIN = 0x5B;     // left Win
     private const uint VK_RCONTROL = 0xA3;
+    private const uint VK_LMENU = 0xA4;
+    private const uint VK_RMENU = 0xA5;
+    private const uint VK_RWIN = 0x5C;
 
     private const int DoubleTapWindowMs = 450;
 
@@ -104,13 +107,19 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
-    private void EvaluateChords()
+    /// <summary>
+    /// Chord state is folded in from the hook's own event: inside a WH_KEYBOARD_LL callback GetAsyncKeyState
+    /// does not yet reflect the key being delivered, which used to make Ctrl+Alt push-to-talk fire on release
+    /// instead of press. For every other key the async state is accurate and also self-heals after a missed event.
+    /// </summary>
+    private void EvaluateChords(uint vkCode, bool isDown)
     {
-        var ctrl = IsDown((int)VK_CONTROL);
-        var alt = IsDown((int)VK_MENU);
-        var win = IsDown((int)VK_LWIN);
+        bool Down(uint vk) => vk == vkCode ? isDown : IsDown((int)vk);
+        var ctrl = Down(VK_LCONTROL) || Down(VK_RCONTROL);
+        var alt = Down(VK_LMENU) || Down(VK_RMENU);
+        var win = Down(VK_LWIN) || Down(VK_RWIN);
 
-        // Push-to-talk: Ctrl+Alt held together (HeyClicky "talk" binding)
+        // Push-to-talk: true the moment the last key of Ctrl+Alt goes down, false as soon as either goes up
         var ptt = ctrl && alt;
         if (ptt != _pttActive)
         {
@@ -190,15 +199,19 @@ public sealed class GlobalHotkeyService : IDisposable
                 EscapeTriggered?.Invoke(this, EventArgs.Empty);
             }
 
-                // Chord evaluation on every key transition (modifier state via GetAsyncKeyState)
-                if (isDown || isUp) EvaluateChords();
+                // Chord evaluation on every key transition, with the current key's state taken from the event
+                if (isDown || isUp) EvaluateChords(vkCode, isDown);
             }
         }
         catch { }
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _hookReady.Dispose();
+    }
 
     private delegate nint LowLevelKeyboardProc(int nCode, nint wParam, nint lParam);
 

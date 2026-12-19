@@ -20,6 +20,7 @@ public sealed class McpClientManager : IMcpClientManager
 {
     private const string ProtocolVersion = "2025-06-18";
     private static readonly TimeSpan RpcTimeout = TimeSpan.FromSeconds(45);
+    private const int MaxToolPages = 32; // Guard against a server that keeps returning the same nextCursor
 
     private readonly AutherDatabase _db;
     private readonly ISecretStore _secrets;
@@ -27,8 +28,10 @@ public sealed class McpClientManager : IMcpClientManager
     private readonly ConcurrentDictionary<string, StdioSession> _stdioSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _httpSessionIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _handshaken = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _lastErrors = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<McpToolDescriptor> _cachedTools = new();
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private int _rpcId;
 
     public McpClientManager(AutherDatabase db, ISecretStore secrets)
@@ -42,6 +45,9 @@ public sealed class McpClientManager : IMcpClientManager
         lock (_gate) return _cachedTools.ToList();
     }
 
+    /// <summary>Error recorded by the last RefreshToolsAsync for a server (null when it succeeded).</summary>
+    public string? GetLastError(string serverId) => _lastErrors.TryGetValue(serverId, out var error) ? error : null;
+
     public bool IsToolAllowlisted(string serverId, string toolName) =>
         _db.IsMcpToolAllowlisted(serverId, toolName);
 
@@ -50,42 +56,68 @@ public sealed class McpClientManager : IMcpClientManager
 
     public async Task<IReadOnlyList<McpToolDescriptor>> RefreshToolsAsync(CancellationToken ct = default)
     {
+        // Background startup refresh and Settings connect/disconnect must never race: a stale snapshot
+        // finishing later would otherwise restore tools of a server the user just disabled.
+        await _refreshGate.WaitAsync(ct);
+        try
+        {
         var servers = _db.LoadMcpServers().Where(s => s.Enabled).ToList();
         var discovered = new List<McpToolDescriptor>();
 
         foreach (var server in servers)
         {
+            _lastErrors.TryRemove(server.Id, out _);
             try
             {
-                var respJson = await SendRpcAsync(server, "tools/list", "{}", ct);
-                if (string.IsNullOrWhiteSpace(respJson)) continue;
-                using var doc = JsonDocument.Parse(respJson);
-                if (!doc.RootElement.TryGetProperty("result", out var result) ||
-                    !result.TryGetProperty("tools", out var toolsEl) ||
-                    toolsEl.ValueKind != JsonValueKind.Array)
-                    continue;
-
-                foreach (var t in toolsEl.EnumerateArray())
+                // tools/list is paginated: follow nextCursor until the server has no more pages.
+                string? cursor = null;
+                var pages = 0;
+                do
                 {
-                    var name = t.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-                    var desc = t.TryGetProperty("description", out var d) ? d.GetString() ?? string.Empty : string.Empty;
-                    var schema = t.TryGetProperty("inputSchema", out var sc) ? sc.GetRawText() : "{}";
-                    bool? readOnly = null;
-                    bool? destructive = null;
-                    if (t.TryGetProperty("annotations", out var ann) && ann.ValueKind == JsonValueKind.Object)
+                    var listParams = cursor is null ? "{}" : JsonSerializer.Serialize(new { cursor });
+                    var respJson = await SendRpcAsync(server, "tools/list", listParams, ct);
+                    if (string.IsNullOrWhiteSpace(respJson))
                     {
-                        if (ann.TryGetProperty("readOnlyHint", out var ro) && ro.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            readOnly = ro.GetBoolean();
-                        if (ann.TryGetProperty("destructiveHint", out var dh) && dh.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            destructive = dh.GetBoolean();
+                        _lastErrors[server.Id] = "tools/list returned an empty response.";
+                        break;
                     }
-                    discovered.Add(new McpToolDescriptor(server.Id, name, desc, schema, readOnly, destructive));
-                }
+                    using var doc = JsonDocument.Parse(respJson);
+                    if (!doc.RootElement.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+                    {
+                        _lastErrors[server.Id] = "tools/list returned no result.";
+                        break;
+                    }
+                    if (result.TryGetProperty("tools", out var toolsEl) && toolsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var t in toolsEl.EnumerateArray())
+                        {
+                            if (t.ValueKind != JsonValueKind.Object) continue;
+                            var name = t.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? string.Empty : string.Empty;
+                            if (string.IsNullOrWhiteSpace(name)) continue;
+                            var desc = t.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? string.Empty : string.Empty;
+                            var schema = t.TryGetProperty("inputSchema", out var sc) ? sc.GetRawText() : "{}";
+                            bool? readOnly = null;
+                            bool? destructive = null;
+                            if (t.TryGetProperty("annotations", out var ann) && ann.ValueKind == JsonValueKind.Object)
+                            {
+                                if (ann.TryGetProperty("readOnlyHint", out var ro) && ro.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                    readOnly = ro.GetBoolean();
+                                if (ann.TryGetProperty("destructiveHint", out var dh) && dh.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                    destructive = dh.GetBoolean();
+                            }
+                            discovered.Add(new McpToolDescriptor(server.Id, name, desc, schema, readOnly, destructive));
+                        }
+                    }
+                    cursor = result.TryGetProperty("nextCursor", out var nc) && nc.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(nc.GetString())
+                        ? nc.GetString()
+                        : null;
+                } while (cursor is not null && ++pages < MaxToolPages);
             }
-            catch
+            catch (Exception ex)
             {
-                // Keep discovering remaining MCP servers cleanly
+                // Keep discovering remaining MCP servers, but remember why this one failed so Settings can
+                // report it instead of painting "Connected" over a dead endpoint.
+                _lastErrors[server.Id] = ex.Message;
             }
         }
 
@@ -95,6 +127,8 @@ public sealed class McpClientManager : IMcpClientManager
             _cachedTools.AddRange(discovered);
         }
         return discovered;
+        }
+        finally { _refreshGate.Release(); }
     }
 
     public async Task<(bool Success, string Output)> InvokeToolAsync(
@@ -106,6 +140,8 @@ public sealed class McpClientManager : IMcpClientManager
         var server = _db.LoadMcpServers().FirstOrDefault(s => string.Equals(s.Id, serverId, StringComparison.OrdinalIgnoreCase));
         if (server is null)
             return (false, $"MCP server '{serverId}' is not configured.");
+        if (!server.Enabled)
+            return (false, $"MCP server '{serverId}' is disabled.");
 
         var argsNode = JsonSerializer.Deserialize<JsonElement>(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
         var paramsJson = JsonSerializer.Serialize(new { name = toolName, arguments = argsNode });
@@ -114,12 +150,77 @@ public sealed class McpClientManager : IMcpClientManager
             var respJson = await SendRpcAsync(server, "tools/call", paramsJson, ct);
             if (string.IsNullOrWhiteSpace(respJson))
                 return (false, "Empty MCP response.");
-            return (true, respJson);
+            return ParseToolCallResult(respJson);
         }
         catch (Exception ex)
         {
             return (false, $"MCP invocation failed: {ex.Message}");
         }
+    }
+
+    /// <summary>Classifies a JSON-RPC tools/call response: JSON-RPC error and result.isError are failures.</summary>
+    public static (bool Success, string Output) ParseToolCallResult(string respJson)
+    {
+        if (string.IsNullOrWhiteSpace(respJson)) return (false, "Empty MCP response.");
+        try
+        {
+            using var doc = JsonDocument.Parse(respJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return (false, $"Unexpected MCP response: {respJson}");
+            if (root.TryGetProperty("error", out var err) &&
+                err.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+            {
+                var msg = err.ValueKind == JsonValueKind.Object &&
+                          err.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                    ? m.GetString() ?? "MCP error"
+                    : err.GetRawText();
+                return (false, $"MCP error: {msg}");
+            }
+            if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+                return (false, "MCP response had no result.");
+            if (result.TryGetProperty("isError", out var isErr) && isErr.ValueKind == JsonValueKind.True)
+            {
+                var detail = result.TryGetProperty("content", out var content) ? content.GetRawText() : result.GetRawText();
+                return (false, $"MCP tool reported an error: {detail}");
+            }
+            return (true, respJson);
+        }
+        catch (JsonException)
+        {
+            return (false, $"Invalid MCP response: {respJson}");
+        }
+    }
+
+    /// <summary>
+    /// Compact, model-readable catalog of connected MCP tools. It is injected as untrusted data so the model
+    /// knows exactly which server_id/tool_name pairs and schemas it can invoke with mcp_call.
+    /// </summary>
+    public static string BuildToolCatalogText(IReadOnlyList<McpToolDescriptor> tools, int maxChars = 3500)
+    {
+        if (tools.Count == 0) return string.Empty;
+        var sb = new StringBuilder();
+        sb.AppendLine("Connected MCP tools. Call one with mcp_call: {\"server_id\":\"…\",\"tool_name\":\"…\",\"arguments\":{…}} — use these exact names and schemas:");
+        var shown = 0;
+        foreach (var t in tools
+                     .OrderBy(t => t.ServerId, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(t => t.ToolName, StringComparer.OrdinalIgnoreCase))
+        {
+            var mode = t.ReadOnlyHint == true && t.DestructiveHint != true ? "read-only" : "may require approval";
+            var schema = string.IsNullOrWhiteSpace(t.InputSchemaJson) ? "{}" : t.InputSchemaJson.Trim();
+            if (schema.Length > 500) schema = schema[..500] + "…";
+            var desc = (t.Description ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ');
+            if (desc.Length > 160) desc = desc[..160] + "…";
+            var line = $"- server_id=\"{t.ServerId}\" tool_name=\"{t.ToolName}\" ({mode}): {desc} schema={schema}";
+            if (sb.Length + line.Length + 1 > maxChars)
+            {
+                sb.AppendLine($"… ({tools.Count - shown} more tools omitted)");
+                break;
+            }
+            sb.AppendLine(line);
+            shown++;
+        }
+        return sb.ToString().TrimEnd();
     }
 
     private async Task<string?> SendRpcAsync(McpServerConfig server, string method, string paramsJson, CancellationToken ct)
@@ -163,8 +264,13 @@ public sealed class McpClientManager : IMcpClientManager
 
     private async Task<StdioSession> GetOrCreateStdioSessionAsync(McpServerConfig server, CancellationToken ct)
     {
-        if (_stdioSessions.TryGetValue(server.Id, out var existing) && existing.IsAlive)
-            return existing;
+        if (_stdioSessions.TryGetValue(server.Id, out var existing))
+        {
+            if (existing.IsAlive) return existing;
+            // Crashed session: tear down its process and pipes before starting the replacement.
+            _stdioSessions.TryRemove(server.Id, out _);
+            try { await existing.DisposeAsync(); } catch { }
+        }
 
         var session = await StdioSession.StartAsync(server, RpcTimeout, ct);
         // Perform the MCP initialize handshake once per session.
@@ -213,13 +319,14 @@ public sealed class McpClientManager : IMcpClientManager
             var psi = new ProcessStartInfo
             {
                 FileName = server.EndpointOrCommand,
-                Arguments = string.Join(" ", server.Args.Select(QuoteArg)),
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            // ArgumentList applies CommandLineToArgvW quoting per argument, trailing backslashes included.
+            foreach (var arg in server.Args) psi.ArgumentList.Add(arg);
             foreach (var (k, v) in server.Env) psi.Environment[k] = v;
 
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start stdio MCP server.");
@@ -243,9 +350,10 @@ public sealed class McpClientManager : IMcpClientManager
             try
             {
                 await WriteLineAsync(payload, ct);
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(_timeout);
-                using var reg = timeoutCts.Token.Register(() => tcs.TrySetCanceled());
+                // Distinct tokens let callers tell a caller-initiated cancel (their own token) from the RPC timeout.
+                using var timeoutCts = new CancellationTokenSource(_timeout);
+                using var cancelReg = ct.Register(() => tcs.TrySetCanceled(ct));
+                using var timeoutReg = timeoutCts.Token.Register(() => tcs.TrySetCanceled(timeoutCts.Token));
                 return await tcs.Task;
             }
             finally
@@ -336,11 +444,6 @@ public sealed class McpClientManager : IMcpClientManager
             _proc.Dispose();
             _writeLock.Dispose();
         }
-
-        private static string QuoteArg(string arg) =>
-            arg.Contains(' ') || arg.Contains('"')
-                ? "\"" + arg.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""
-                : arg;
     }
 
     // ---------------- Streamable HTTP transport ----------------
@@ -401,7 +504,7 @@ public sealed class McpClientManager : IMcpClientManager
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
         var data = new StringBuilder();
-        while (!reader.EndOfStream)
+        while (true)
         {
             var line = await reader.ReadLineAsync(ct);
             if (line is null) break;
@@ -439,8 +542,11 @@ public sealed class McpClientManager : IMcpClientManager
         return tail.Length > 0 ? tail : null;
     }
 
-    /// <summary>Generates a PKCE verifier/challenge pair and listens on a loopback callback port for MCP OAuth.</summary>
-    public static async Task<string?> RunLoopbackOAuthCallbackAsync(int port, CancellationToken ct = default)
+    /// <summary>
+    /// Listens on a loopback callback port for an MCP OAuth redirect and returns the (code, state) it carries.
+    /// The caller must compare the state with the one it sent before exchanging the code.
+    /// </summary>
+    public static async Task<(string? Code, string? State)> RunLoopbackOAuthCallbackAsync(int port, CancellationToken ct = default)
     {
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/callback/");
@@ -448,12 +554,13 @@ public sealed class McpClientManager : IMcpClientManager
         using var reg = ct.Register(() => listener.Stop());
         var ctx = await listener.GetContextAsync();
         var code = ctx.Request.QueryString["code"];
+        var state = ctx.Request.QueryString["state"];
         var html = Encoding.UTF8.GetBytes("<html><body><h3>Auther connected. You may close this tab.</h3></body></html>");
         ctx.Response.ContentType = "text/html";
         ctx.Response.ContentLength64 = html.Length;
         await ctx.Response.OutputStream.WriteAsync(html, ct);
         ctx.Response.Close();
-        return code;
+        return (code, state);
     }
 
     public static (string Verifier, string Challenge) CreatePkcePair()

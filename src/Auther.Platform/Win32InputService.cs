@@ -86,8 +86,15 @@ public sealed class Win32InputService : IInputService
     public void SendHotkeys(IReadOnlyList<string> keys)
     {
         if (keys.Count == 0) return;
-        var vks = keys.Select(MapKeyToVk).Where(v => v != 0).ToList();
-        if (vks.Count == 0) return;
+        // Unknown names must fail loudly (the executor pre-validates); silently dropping one would send a
+        // different chord than requested, e.g. Ctrl alone for ["ctrl", "bogus"].
+        var vks = new List<ushort>(keys.Count);
+        foreach (var key in keys)
+        {
+            var vk = MapKeyToVk(key);
+            if (vk == 0) throw new ArgumentException($"Unknown hotkey key name '{key}'.", nameof(keys));
+            vks.Add(vk);
+        }
 
         var inputs = new List<INPUT>(vks.Count * 2);
         foreach (var vk in vks)
@@ -132,10 +139,12 @@ public sealed class Win32InputService : IInputService
             var psi = new ProcessStartInfo
             {
                 FileName = appName,
-                Arguments = args is { Count: > 0 } ? string.Join(" ", args) : string.Empty,
                 UseShellExecute = true
             };
-            Process.Start(psi);
+            // ArgumentList quotes each argument (paths with spaces) instead of concatenating them raw.
+            if (args is { Count: > 0 })
+                foreach (var arg in args) psi.ArgumentList.Add(arg);
+            using var proc = Process.Start(psi);
             return true;
         }
         catch

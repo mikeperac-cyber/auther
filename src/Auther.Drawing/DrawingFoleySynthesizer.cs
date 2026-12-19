@@ -5,6 +5,9 @@ namespace Auther.Drawing;
 /// <summary>Synthesizes subtle organic felt-tip/paper drawing sound foley for animated strokes.</summary>
 public sealed class DrawingFoleySynthesizer : IDisposable
 {
+    private readonly object _gate = new();
+    private WaveOutEvent? _output;
+    private WaveFileReader? _reader;
     private volatile bool _enabled = true;
 
     public bool Enabled
@@ -13,6 +16,11 @@ public sealed class DrawingFoleySynthesizer : IDisposable
         set => _enabled = value;
     }
 
+    /// <summary>
+    /// Plays one short scratch through a single reused WaveOutEvent: a new mark stops the previous scratch
+    /// and takes over the device, so overlapping marks never stack playbacks and no thread-pool thread is
+    /// parked for the duration (the finished reader is disposed on PlaybackStopped).
+    /// </summary>
     public void PlayStrokeFoley(int durationMs = 260)
     {
         if (!_enabled) return;
@@ -22,15 +30,39 @@ public sealed class DrawingFoleySynthesizer : IDisposable
             try
             {
                 var wav = SynthesizePaperScratchWav(durationMs);
-                using var ms = new MemoryStream(wav);
-                using var reader = new WaveFileReader(ms);
-                using var output = new WaveOutEvent();
-                output.Init(reader);
-                output.Play();
-                Thread.Sleep(durationMs + 30);
+                lock (_gate)
+                {
+                    _output ??= CreateOutput();
+                    var previous = _reader;
+                    _reader = null;
+                    WaveFileReader? reader = null;
+                    try
+                    {
+                        if (_output.PlaybackState != PlaybackState.Stopped) _output.Stop();
+                        reader = new WaveFileReader(new MemoryStream(wav));
+                        _output.Init(reader);
+                        _reader = reader;
+                    }
+                    catch
+                    {
+                        // Device lost or re-init refused: drop the reader and output so the next mark starts clean.
+                        reader?.Dispose();
+                        TearDownOutput();
+                        throw;
+                    }
+                    previous?.Dispose();
+                    _output.Play();
+                }
             }
             catch { }
         });
+    }
+
+    private WaveOutEvent CreateOutput()
+    {
+        var output = new WaveOutEvent();
+        output.PlaybackStopped += (_, _) => Interlocked.Exchange(ref _reader, null)?.Dispose();
+        return output;
     }
 
     public static byte[] SynthesizePaperScratchWav(int durationMs)
@@ -56,5 +88,18 @@ public sealed class DrawingFoleySynthesizer : IDisposable
         return ms.ToArray();
     }
 
-    public void Dispose() { }
+    /// <summary>Stops any playing scratch and releases the output device and reader.</summary>
+    public void Dispose()
+    {
+        lock (_gate) TearDownOutput();
+    }
+
+    private void TearDownOutput()
+    {
+        try { if (_output is not null && _output.PlaybackState != PlaybackState.Stopped) _output.Stop(); } catch { }
+        try { _reader?.Dispose(); } catch { }
+        try { _output?.Dispose(); } catch { }
+        _reader = null;
+        _output = null;
+    }
 }

@@ -32,7 +32,8 @@ public sealed partial class ArcNotchWindow : Window
     private bool _turnInProgress;
     private bool _userCollapsedDuringTurn;
     private double _waveTick;
-    private int _safetyIndex;
+    /// <summary>Phase currently shown; the status label is derived from it, never parsed back.</summary>
+    private NotchActivityPhase _phase = NotchActivityPhase.Idle;
     private readonly DispatcherTimer _autoCollapseTimer;
     private readonly DispatcherTimer _idleHideTimer;
     private bool _idleTimedOut;
@@ -48,6 +49,9 @@ public sealed partial class ArcNotchWindow : Window
     {
         _app = app;
         InitializeComponent();
+        ApplySafetyChip();
+        // Settings (and this chip) change the mode through App.SetSafetyMode; mirror whatever it is now.
+        _app.SafetyModeChanged += (_, _) => DispatcherQueue.TryEnqueue(ApplySafetyChip);
         RefreshHeaderMeta();
         ConfigureIslandWindow();
 
@@ -69,12 +73,7 @@ public sealed partial class ArcNotchWindow : Window
         DropdownCard.PointerExited += (_, _) => { _pointerOverCard = false; _hoveredSince = null; if (_isExpanded) ScheduleAutoCollapse(); };
 
         _app.OneBrain.PhaseChanged += (_, phase) => DispatcherQueue.TryEnqueue(() => UpdatePhase(phase));
-        _app.Audio.SpeakingStateChanged += (_, speaking) => DispatcherQueue.TryEnqueue(() =>
-        {
-            _isSpeaking = speaking;
-            if (speaking) UpdatePhase(NotchActivityPhase.Speaking);
-            else if (StatusText.Text == "Speaking") UpdatePhase(NotchActivityPhase.Idle);
-        });
+        _app.Audio.SpeakingStateChanged += (_, speaking) => DispatcherQueue.TryEnqueue(() => OnSpeakingStateChanged(speaking));
         _app.OneBrain.ScreenReadCompleted += (_, snap) => DispatcherQueue.TryEnqueue(() =>
         {
             var title = string.IsNullOrWhiteSpace(snap.Foreground.ProcessName) ? "Desktop" : snap.Foreground.ProcessName;
@@ -104,6 +103,23 @@ public sealed partial class ArcNotchWindow : Window
             SetExpanded(true);
             AddActivityRow("\uE7BA", $"Needs approval: {req.ToolName}", Color.FromArgb(255, 254, 238, 199), Color.FromArgb(255, 90, 58, 0));
         });
+        // Resolving an approval from another surface (Work Shelf) must also clear the inline notch card.
+        _app.Jobs.ApprovalResolved += (_, approvalId) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_pendingInlineApproval?.Id != approvalId) return;
+            _pendingInlineApproval = null;
+            InlineApprovalCard.Visibility = Visibility.Collapsed;
+            ResizeIslandWindow();
+            if (_phase == NotchActivityPhase.ApprovalWaiting) UpdatePhase(NotchActivityPhase.Idle);
+        });
+        // A turn resumed after approval has no SubmitAskAsync continuation left to finalize its reply;
+        // wire the completed text into the same Copy / Read aloud / Save actions.
+        _app.OneBrain.TurnCompleted += (_, reply) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_turnInProgress || string.IsNullOrWhiteSpace(reply)) return;
+            ShowReplyActions(reply);
+            ScheduleAutoCollapse();
+        });
         // Alt+Space = talk: starts/stops voice capture exactly like the mic button,
         // without stealing focus from the app you're working in.
         _app.Hotkeys.WakeTriggered += (_, _) => DispatcherQueue.TryEnqueue(() =>
@@ -126,6 +142,16 @@ public sealed partial class ArcNotchWindow : Window
 
     public void TriggerReadScreenAloud() => OnReadScreenClicked(this, new RoutedEventArgs());
     public void OpenWorkShelfWindow() => OnOpenWorkShelf(this, new RoutedEventArgs());
+
+    /// <summary>Opens the 3D studio without a model turn; used by the --smoke-studio developer check.</summary>
+    public bool OpenStudio3DForSmoke()
+    {
+        try { OpenStudio3D(); return _studioWindow is not null; }
+        catch { return false; }
+    }
+
+    public bool HasStudioWindow => _studioWindow is not null;
+
     public void OpenSettingsWindow(string? section = null)
     {
         if (_settingsWindow is null)
@@ -309,7 +335,13 @@ public sealed partial class ArcNotchWindow : Window
         if (!_isExpanded) return;
         if (_isSpeaking || _turnInProgress || _isListeningVoice) return;
         if (_pendingInlineApproval is not null) return;
-        if (StatusText.Text is not ("Auther" or "Speaking")) return;
+        if (_phase is not (NotchActivityPhase.Idle or NotchActivityPhase.Speaking)) return;
+        if (PromptBox.FocusState != FocusState.Unfocused || !string.IsNullOrWhiteSpace(PromptBox.Text))
+        {
+            // Never collapse the sheet while the user is composing a request; check again later.
+            ScheduleAutoCollapse();
+            return;
+        }
         if (_pointerOverCard)
         {
             // Hovering only postpones collapse briefly — a parked cursor must not pin the sheet open.
@@ -333,13 +365,14 @@ public sealed partial class ArcNotchWindow : Window
         _idleHideTimer.Stop();
         if (_isExpanded || _isSpeaking || _turnInProgress || _isListeningVoice) return;
         if (_pointerOverCard || _pendingInlineApproval is not null) return;
-        if (StatusText.Text != "Auther") return;
+        if (_phase != NotchActivityPhase.Idle) return;
         _idleTimedOut = true;
         UpdateAmbientVisibility();
     }
 
     private void UpdatePhase(NotchActivityPhase phase)
     {
+        _phase = phase;
         if (phase == NotchActivityPhase.Idle)
         {
             ScheduleAutoCollapse();
@@ -400,7 +433,7 @@ public sealed partial class ArcNotchWindow : Window
 
     private void UpdateAmbientVisibility()
     {
-        var hide = (_ambientHidden || _idleTimedOut) && !_isExpanded && StatusText.Text == "Auther";
+        var hide = (_ambientHidden || _idleTimedOut) && !_isExpanded && _phase == NotchActivityPhase.Idle;
         if (hide == _windowHidden) return;
         _windowHidden = hide;
         try { if (hide) AppWindow.Hide(); else AppWindow.Show(false); } catch { }
@@ -450,16 +483,6 @@ public sealed partial class ArcNotchWindow : Window
         catch (OperationCanceledException) { }
         catch (Exception ex) { AddSpeechBubble($"Screen reading hit an issue: {ex.Message}", isUser: false); }
         finally { _streamingBubbleText = null; }
-    }
-
-    private async void OnExplainScreenClicked(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            PromptBox.Text = "Explain what I am looking at on my screen right now and highlight the key point.";
-            await SubmitAskAsync();
-        }
-        catch { }
     }
 
     private async void OnQuickChipClicked(object sender, RoutedEventArgs e)
@@ -595,12 +618,47 @@ public sealed partial class ArcNotchWindow : Window
 
     private void OnCycleSafetyMode(object sender, RoutedEventArgs e)
     {
-        _safetyIndex = (_safetyIndex + 1) % SafetyModes.Length;
-        var entry = SafetyModes[_safetyIndex];
-        _app.OneBrain.SafetyMode = entry.Mode;
+        // Step from the mode actually in force (Settings may have changed it), not from a private counter.
+        var current = Array.FindIndex(SafetyModes, m => m.Mode == _app.OneBrain.SafetyMode);
+        _app.SetSafetyMode(SafetyModes[(current + 1) % SafetyModes.Length].Mode);
+    }
+
+    /// <summary>Shows the safety mode in force; called on every change from Settings or the chip itself.</summary>
+    private void ApplySafetyChip()
+    {
+        var entry = SafetyModes[0];
+        foreach (var candidate in SafetyModes)
+        {
+            if (candidate.Mode == _app.OneBrain.SafetyMode) { entry = candidate; break; }
+        }
         SafetyChipButton.Content = entry.Label;
         SafetyChipButton.Background = new SolidColorBrush(entry.Bg);
         SafetyChipButton.Foreground = new SolidColorBrush(entry.Fg);
+    }
+
+    /// <summary>Utterances show Speaking while they play, then hand back to whatever is still running instead of forcing Idle.</summary>
+    private void OnSpeakingStateChanged(bool speaking)
+    {
+        _isSpeaking = speaking;
+        if (speaking)
+        {
+            // A chime under the user's own microphone must not replace Listening/Dictating with Speaking.
+            if (_phase is not (NotchActivityPhase.Listening or NotchActivityPhase.Dictating))
+                UpdatePhase(NotchActivityPhase.Speaking);
+            return;
+        }
+        if (_phase == NotchActivityPhase.Speaking) UpdatePhase(PhaseAfterSpeaking());
+    }
+
+    /// <summary>Phase to return to once an utterance ends: an active turn, approval, guide or job keeps its own.</summary>
+    private NotchActivityPhase PhaseAfterSpeaking()
+    {
+        if (_turnInProgress || _app.OneBrain.IsTurnActive) return NotchActivityPhase.Thinking;
+        if (_pendingInlineApproval is not null) return NotchActivityPhase.ApprovalWaiting;
+        if (_app.OneBrain.ActiveGuideStep is not null) return NotchActivityPhase.Guiding;
+        if (_app.Jobs.ListJobs().Any(j => j.Status is AgentJobStatus.Running or AgentJobStatus.Queued or AgentJobStatus.WaitingForApproval))
+            return NotchActivityPhase.AgentWorking;
+        return NotchActivityPhase.Idle;
     }
 
     private async void OnPromptKeyDown(object sender, KeyRoutedEventArgs e)
@@ -862,24 +920,6 @@ public sealed partial class ArcNotchWindow : Window
         }
     }
 
-    private void OnPenDemoClicked(object sender, RoutedEventArgs e)
-    {
-        if (_app.Overlay.CurrentMarks.Count > 0)
-        {
-            _app.Overlay.Clear();
-            return;
-        }
-
-        var demo = new List<DrawElement>
-        {
-            new() { Kind = DrawElementKind.Circle, X = 500, Y = 500, Radius = 58, Color = "#2D5BE3", Label = "Focus target" },
-            new() { Kind = DrawElementKind.Arrow, FromX = 350, FromY = 380, ToX = 465, ToY = 475, Color = "#FF3B30", Label = "Click here" }
-        };
-        _app.Overlay.ShowElements(demo, "Animated pen-stroke guidance active — press Esc to clear");
-        AddActivityRow("\uE76D", "Drew Focus Target on screen", Color.FromArgb(255, 251, 214, 227), Color.FromArgb(255, 122, 31, 53));
-        _ = _app.OneBrain.SpeakNaturallyAsync("Pointing right here on your screen. Press Escape anytime to clear.", _app.ActiveProfile);
-    }
-
     private void OpenStudio3D()
     {
         if (_studioWindow is null)
@@ -890,8 +930,6 @@ public sealed partial class ArcNotchWindow : Window
         _studioWindow.RefreshScene();
         _studioWindow.Activate();
     }
-
-    private void OnOpenStudio3D(object sender, RoutedEventArgs e) => OpenStudio3D();
 
     private void OnOpenWorkShelf(object sender, RoutedEventArgs e)
     {
@@ -919,6 +957,5 @@ public sealed partial class ArcNotchWindow : Window
     }
 
     private void OnOpenVoiceStudio(object sender, RoutedEventArgs e) => OpenSettingsWindow("voice");
-    private void OnOpenIntegrations(object sender, RoutedEventArgs e) => OpenSettingsWindow("mcp");
     private void OnOpenSettings(object sender, RoutedEventArgs e) => OpenSettingsWindow();
 }

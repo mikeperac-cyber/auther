@@ -17,7 +17,26 @@ public sealed partial class Studio3DWindow : Window
 {
     private readonly App _app;
     private bool _dragging;
+    private bool _syncingOrbitSlider;
     private Point _lastPointer;
+    // Orbit drags repaint on every pointer move: triangles are pooled and updated in place, while the
+    // few callouts (leader lines, pins, badges) are rebuilt per frame.
+    private readonly List<Polygon> _triPolygons = new();
+    private readonly List<UIElement> _callouts = new();
+    private Ellipse? _shadow;
+    private static readonly Dictionary<Color, SolidColorBrush> BrushCache = new();
+    private static readonly SolidColorBrush InkStroke = new(Color.FromArgb(190, 43, 38, 32));
+    private static readonly SolidColorBrush SelectedStroke = new(Color.FromArgb(255, 45, 91, 227));
+
+    private static SolidColorBrush Brush(Color color)
+    {
+        if (!BrushCache.TryGetValue(color, out var brush))
+        {
+            brush = new SolidColorBrush(color);
+            BrushCache[color] = brush;
+        }
+        return brush;
+    }
 
     public Studio3DWindow(App app)
     {
@@ -43,18 +62,23 @@ public sealed partial class Studio3DWindow : Window
         if (ViewportCanvas is null || _app is null) return;
         var w = (float)Math.Max(260, ViewportCanvas.ActualWidth);
         var h = (float)Math.Max(220, ViewportCanvas.ActualHeight);
-        ViewportCanvas.Children.Clear();
-
-        // Warm studio floor contact shadow ellipse
-        var shadow = new Ellipse
+        // Callouts from the previous frame go; the floor shadow and the pooled triangles stay in place.
+        for (var ci = 0; ci < _callouts.Count; ci++)
         {
-            Width = w * 0.56,
-            Height = h * 0.16,
-            Fill = new SolidColorBrush(Color.FromArgb(26, 43, 38, 32))
-        };
+            ViewportCanvas.Children.Remove(_callouts[ci]);
+        }
+        _callouts.Clear();
+
+        // Warm studio floor contact shadow ellipse. Add it only when it is first created: Canvas.Children
+        // membership does not show up in FrameworkElement.Parent in WinUI, so re-checking Parent and adding
+        // the same ellipse again throws COMException (0x800F1000) and takes the process down.
+        var shadowCreated = _shadow is null;
+        var shadow = _shadow ??= new Ellipse { Fill = Brush(Color.FromArgb(26, 43, 38, 32)) };
+        if (shadowCreated) ViewportCanvas.Children.Add(shadow);
+        shadow.Width = w * 0.56;
+        shadow.Height = h * 0.16;
         Canvas.SetLeft(shadow, w * 0.22);
         Canvas.SetTop(shadow, h * 0.72);
-        ViewportCanvas.Children.Add(shadow);
 
         var scene = _app.Studio3D.ActiveScene;
         var viewProj = _app.Studio3D.ComputeViewProjection(w, h);
@@ -99,20 +123,25 @@ public sealed partial class Studio3DWindow : Window
                 tris.Add((depth, s0, s1, s2, Color.FromArgb(245, r, g, b), isSelected));
             }
         }
-
-        var inkStroke = new SolidColorBrush(Color.FromArgb(190, 43, 38, 32));
-        var selectedStroke = new SolidColorBrush(Color.FromArgb(255, 45, 91, 227));
-        foreach (var tri in tris.OrderByDescending(t => t.Depth))
+        // Orbit drags repaint every pointer move: triangles are reused and re-pointed rather than rebuilt.
+        // The canvas holds [shadow, polygon 0..shown-1] here, so pooled polygons keep their order.
+        var ordered = tris.OrderByDescending(t => t.Depth).ToList();
+        var shown = ViewportCanvas.Children.Count - 1;
+        for (var i = 0; i < ordered.Count; i++)
         {
-            var poly = new Polygon
-            {
-                Fill = new SolidColorBrush(tri.Fill),
-                Stroke = tri.Selected ? selectedStroke : inkStroke,
-                StrokeThickness = tri.Selected ? 1.4 : 0.85,
-                Points = new PointCollection { tri.A, tri.B, tri.C }
-            };
-            ViewportCanvas.Children.Add(poly);
+            if (i >= _triPolygons.Count) _triPolygons.Add(new Polygon());
+            var poly = _triPolygons[i];
+            var tri = ordered[i];
+            poly.Fill = Brush(tri.Fill);
+            poly.Stroke = tri.Selected ? SelectedStroke : InkStroke;
+            poly.StrokeThickness = tri.Selected ? 1.4 : 0.85;
+            var pts = poly.Points;
+            if (pts is not null && pts.Count == 3) { pts[0] = tri.A; pts[1] = tri.B; pts[2] = tri.C; }
+            else poly.Points = new PointCollection { tri.A, tri.B, tri.C };
+            if (i >= shown) ViewportCanvas.Children.Add(poly);
         }
+        for (var i = ordered.Count; i < shown; i++)
+            ViewportCanvas.Children.Remove(_triPolygons[i]);
 
         // 3D-anchored ink callout pins + leader lines
         var labels = _app.Studio3D.GetProjectedLabels(w, h);
@@ -125,32 +154,34 @@ public sealed partial class Studio3DWindow : Window
                 Y1 = lbl.AnchorY,
                 X2 = lbl.LabelX,
                 Y2 = lbl.LabelY + 10,
-                Stroke = new SolidColorBrush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(160, 43, 38, 32)),
+                Stroke = Brush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(160, 43, 38, 32)),
                 StrokeThickness = isSel ? 1.8 : 1.1
             };
             ViewportCanvas.Children.Add(line);
+            _callouts.Add(line);
 
             var dot = new Ellipse
             {
                 Width = 8,
                 Height = 8,
-                Fill = new SolidColorBrush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(255, 43, 38, 32))
+                Fill = Brush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(255, 43, 38, 32))
             };
             Canvas.SetLeft(dot, lbl.AnchorX - 4);
             Canvas.SetTop(dot, lbl.AnchorY - 4);
             ViewportCanvas.Children.Add(dot);
+            _callouts.Add(dot);
 
             var badge = new Border
             {
-                Background = new SolidColorBrush(isSel ? Color.FromArgb(255, 235, 241, 253) : Color.FromArgb(245, 251, 247, 236)),
-                BorderBrush = new SolidColorBrush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(200, 54, 48, 41)),
+                Background = Brush(isSel ? Color.FromArgb(255, 235, 241, 253) : Color.FromArgb(245, 251, 247, 236)),
+                BorderBrush = Brush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(200, 54, 48, 41)),
                 BorderThickness = new Thickness(1.2),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(8, 3, 8, 3),
                 Child = new TextBlock
                 {
                     Text = lbl.Text,
-                    Foreground = new SolidColorBrush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(255, 43, 38, 32)),
+                    Foreground = Brush(isSel ? Color.FromArgb(255, 45, 91, 227) : Color.FromArgb(255, 43, 38, 32)),
                     FontSize = 11,
                     FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
                 }
@@ -158,6 +189,7 @@ public sealed partial class Studio3DWindow : Window
             Canvas.SetLeft(badge, Math.Clamp(lbl.LabelX, 8, Math.Max(8, w - 150)));
             Canvas.SetTop(badge, Math.Clamp(lbl.LabelY, 8, Math.Max(8, h - 30)));
             ViewportCanvas.Children.Add(badge);
+            _callouts.Add(badge);
         }
     }
 
@@ -174,6 +206,7 @@ public sealed partial class Studio3DWindow : Window
         {
             _app.Studio3D.LoadScene(DynamicSceneLoader.LoadPreset(presetId));
             ExplodeSlider.Value = 0;
+            PartDetailText.Text = "Select a 3D part or click a callout pin to inspect it.";
             RefreshScene();
         }
     }
@@ -218,7 +251,21 @@ public sealed partial class Studio3DWindow : Window
         _lastPointer = cur;
         _app.Studio3D.OrbitYaw += dx * 0.012f;
         _app.Studio3D.OrbitPitch = Math.Clamp(_app.Studio3D.OrbitPitch + dy * 0.01f, -1.2f, 1.2f);
+        SyncOrbitSlider();
         RenderDaVinciViewport();
+    }
+
+    /// <summary>Keeps the Orbit slider thumb in step with dragging the canvas.</summary>
+    private void SyncOrbitSlider()
+    {
+        if (OrbitSlider is null) return;
+        _syncingOrbitSlider = true;
+        try
+        {
+            var value = Math.Clamp(_app.Studio3D.OrbitYaw * 100.0, OrbitSlider.Minimum, OrbitSlider.Maximum);
+            if (Math.Abs(OrbitSlider.Value - value) > 0.01) OrbitSlider.Value = value;
+        }
+        finally { _syncingOrbitSlider = false; }
     }
 
     private void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs e)
@@ -246,6 +293,7 @@ public sealed partial class Studio3DWindow : Window
     private void OnOrbitChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_app is null || ViewportCanvas is null) return;
+        if (_syncingOrbitSlider) return;
         _app.Studio3D.OrbitYaw = (float)(e.NewValue / 100.0);
         RenderDaVinciViewport();
     }

@@ -30,7 +30,7 @@
                         Padding="4,3,8,3"
                         CornerRadius="14"
                         Click="OnToggleExpandClicked"
-                        ToolTipService.ToolTip="Open Auther Studio Sheet (Alt+Space)"
+                        ToolTipService.ToolTip="Open Auther Studio Sheet"
                         AutomationProperties.Name="Open Auther Studio Sheet">
                         <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                             <Path

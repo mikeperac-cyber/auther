@@ -108,7 +108,8 @@ public static class DictationCorrectionDetector
         foreach (var item in vocabulary)
         {
             var pattern = $@"\b{Regex.Escape(item.Misheard)}\b";
-            updated = Regex.Replace(updated, pattern, item.Corrected, RegexOptions.IgnoreCase);
+            // A MatchEvaluator returns the learned word verbatim; as a replacement string, $-sequences would be substituted.
+            updated = Regex.Replace(updated, pattern, _ => item.Corrected, RegexOptions.IgnoreCase);
         }
         return updated;
     }

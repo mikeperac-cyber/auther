@@ -7,9 +7,16 @@
         <Border Style="{StaticResource StudioCardStyle}">
             <StackPanel Spacing="14">
                 <Grid>
-                    <TextBlock Text="Wake &amp; Ask Auther" FontSize="13.5" Foreground="#F5F5F7" VerticalAlignment="Center" />
+                    <TextBlock Text="Talk to Auther (push to talk)" FontSize="13.5" Foreground="#F5F5F7" VerticalAlignment="Center" />
                     <Border HorizontalAlignment="Right" Background="#2A2A30" CornerRadius="8" Padding="10,4">
                         <TextBlock Text="Alt + Space" FontSize="12" FontWeight="SemiBold" Foreground="#E5E5EA" />
+                    </Border>
+                </Grid>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid>
+                    <TextBlock Text="Push to Talk (hold while speaking)" FontSize="13.5" Foreground="#F5F5F7" VerticalAlignment="Center" />
+                    <Border HorizontalAlignment="Right" Background="#2A2A30" CornerRadius="8" Padding="10,4">
+                        <TextBlock Text="Ctrl + Alt" FontSize="12" FontWeight="SemiBold" Foreground="#E5E5EA" />
                     </Border>
                 </Grid>
                 <Border Height="1" Background="#2B2B30" />
@@ -17,6 +24,20 @@
                     <TextBlock Text="Voice Dictation (Hold or Tap)" FontSize="13.5" Foreground="#F5F5F7" VerticalAlignment="Center" />
                     <Border HorizontalAlignment="Right" Background="#2A2A30" CornerRadius="8" Padding="10,4">
                         <TextBlock Text="Right Ctrl" FontSize="12" FontWeight="SemiBold" Foreground="#E5E5EA" />
+                    </Border>
+                </Grid>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid>
+                    <TextBlock Text="Hands-free Dictation (VAD auto-stop)" FontSize="13.5" Foreground="#F5F5F7" VerticalAlignment="Center" />
+                    <Border HorizontalAlignment="Right" Background="#2A2A30" CornerRadius="8" Padding="10,4">
+                        <TextBlock Text="Win ×2" FontSize="12" FontWeight="SemiBold" Foreground="#E5E5EA" />
+                    </Border>
+                </Grid>
+                <Border Height="1" Background="#2B2B30" />
+                <Grid>
+                    <TextBlock Text="Open Text Composer" FontSize="13.5" Foreground="#F5F5F7" VerticalAlignment="Center" />
+                    <Border HorizontalAlignment="Right" Background="#2A2A30" CornerRadius="8" Padding="10,4">
+                        <TextBlock Text="Ctrl ×2" FontSize="12" FontWeight="SemiBold" Foreground="#E5E5EA" />
                     </Border>
                 </Grid>
                 <Border Height="1" Background="#2B2B30" />

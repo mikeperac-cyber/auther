@@ -39,20 +39,21 @@ public static class LabelPlacement3D
             raw.Add(new ProjectedLabel2D(node.Id, node.Label, sx, sy, sx + 18f, sy - 18f, true));
         }
 
-        // Resolve vertical collisions among visible labels
-        var visible = raw.Where(r => r.IsVisible).OrderBy(r => r.LabelY).ToList();
-        var adjusted = new Dictionary<string, ProjectedLabel2D>(StringComparer.Ordinal);
+        // Resolve vertical collisions among visible labels, tracked by position rather than NodeId:
+        // model-supplied scenes may repeat an id and each label must keep its own text.
+        var visible = Enumerable.Range(0, raw.Count).Where(i => raw[i].IsVisible).OrderBy(i => raw[i].LabelY).ToList();
         float lastY = float.NegativeInfinity;
-        foreach (var item in visible)
+        foreach (var i in visible)
         {
+            var item = raw[i];
             var y = item.LabelY;
             if (y - lastY < minVerticalSpacing)
                 y = lastY + minVerticalSpacing;
             y = Math.Clamp(y, 14f, Math.Max(14f, viewportHeight - 26f));
             lastY = y;
-            adjusted[item.NodeId] = item with { LabelY = y };
+            raw[i] = item with { LabelY = y };
         }
 
-        return raw.Select(r => adjusted.TryGetValue(r.NodeId, out var a) ? a : r).ToList();
+        return raw;
     }
 }

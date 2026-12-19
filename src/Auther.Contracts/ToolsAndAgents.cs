@@ -192,4 +192,24 @@ public static class CanonicalTools
         McpCall,
         BrowserAction
     };
+
+    /// <summary>
+    /// Mutating tools Voice Auto may run without approval (file creation is still gated to Auther's job
+    /// workspaces). Anything not read-only, not in this set and not MCP/browser requires approval, so a
+    /// newly added tool is never auto-allowed by omission.
+    /// </summary>
+    public static readonly IReadOnlySet<string> VoiceAutoTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ClickUiElement,
+        TypeTextOrHotkey,
+        DragAndDrop,
+        OpenOrFocusApp,
+        SwitchScreenOrWindow,
+        GoogleSearch,
+        ScrollScreen,
+        SpawnAgent,
+        CreateFilesOrCode,
+        // CreateWindowsShortcut is intentionally not here: writing a .url into the Desktop/Start Menu from
+        // untrusted input needs explicit user approval (VoiceAuto already gates unknown tools).
+    };
 }

@@ -40,9 +40,12 @@ public static class DynamicSceneLoader
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "custom_scene" : "custom_scene";
-        var title = root.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "3D Explainer" : "3D Explainer";
-        var subtitle = root.TryGetProperty("subtitle", out var sEl) ? sEl.GetString() ?? string.Empty : string.Empty;
+        // Model-supplied JSON may put any value kind in any field: read each one defensively so a wrong
+        // type falls back to its default instead of throwing.
+        if (root.ValueKind != JsonValueKind.Object) return LoadPreset("turbofan_engine");
+        var id = ReadString(root, "id", "custom_scene");
+        var title = ReadString(root, "title", "3D Explainer");
+        var subtitle = ReadString(root, "subtitle", string.Empty);
 
         var nodes = new List<Node3D>();
         if (root.TryGetProperty("parts", out var partsEl) && partsEl.ValueKind == JsonValueKind.Array)
@@ -51,14 +54,15 @@ public static class DynamicSceneLoader
             foreach (var part in partsEl.EnumerateArray())
             {
                 idx++;
-                var partId = part.TryGetProperty("id", out var pid) ? pid.GetString() ?? $"part_{idx}" : $"part_{idx}";
-                var label = part.TryGetProperty("label", out var lbl) ? lbl.GetString() ?? partId : partId;
-                var desc = part.TryGetProperty("description", out var d) ? d.GetString() ?? string.Empty : string.Empty;
-                var prim = part.TryGetProperty("primitive", out var p) ? (p.GetString() ?? "box").ToLowerInvariant() : "box";
+                if (part.ValueKind != JsonValueKind.Object) continue;
+                var partId = ReadString(part, "id", $"part_{idx}");
+                var label = ReadString(part, "label", partId);
+                var desc = ReadString(part, "description", string.Empty);
+                var prim = ReadString(part, "primitive", "box").Trim().ToLowerInvariant();
                 var pos = ReadVec3(part, "position", Vector3.Zero);
                 var scale = ReadVec3(part, "scale", Vector3.One);
                 var explode = ReadVec3(part, "explode_offset", new Vector3(0, idx * 0.25f, 0));
-                var color = ParseHexRgba(part.TryGetProperty("color", out var c) ? c.GetString() : "#CBD5E1");
+                var color = ParseHexRgba(ReadString(part, "color", "#CBD5E1"));
                 var mesh = BuildMeshForPrimitive(prim, scale);
                 nodes.Add(new Node3D(partId, label, desc, prim, pos, scale, explode, color, mesh));
             }
@@ -122,12 +126,23 @@ public static class DynamicSceneLoader
         Vector3 pos, Vector3 scale, Vector3 explode, string hex) =>
         new(id, label, desc, prim, pos, scale, explode, ParseHexRgba(hex), BuildMeshForPrimitive(prim, scale));
 
+    /// <summary>String property of an object, or the fallback when missing, non-string, empty or whitespace.</summary>
+    private static string ReadString(JsonElement obj, string prop, string fallback)
+    {
+        if (obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String && el.GetString() is { } s && !string.IsNullOrWhiteSpace(s))
+            return s;
+        return fallback;
+    }
+
     private static Vector3 ReadVec3(JsonElement obj, string prop, Vector3 fallback)
     {
         if (!obj.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Array) return fallback;
         var arr = el.EnumerateArray().ToList();
-        if (arr.Count < 3) return fallback;
-        return new Vector3((float)arr[0].GetDouble(), (float)arr[1].GetDouble(), (float)arr[2].GetDouble());
+        if (arr.Count < 3 ||
+            !arr[0].TryGetDouble(out var x) || !arr[1].TryGetDouble(out var y) || !arr[2].TryGetDouble(out var z))
+            return fallback;
+        var v = new Vector3((float)x, (float)y, (float)z);
+        return float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z) ? v : fallback;
     }
 
     private static Vector4 ParseHexRgba(string? hex)

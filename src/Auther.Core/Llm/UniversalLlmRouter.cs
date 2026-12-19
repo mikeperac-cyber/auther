@@ -124,27 +124,34 @@ public sealed class UniversalLlmRouter : IDisposable
         if (_capabilityCache.TryGetValue(key, out var cached))
             return cached;
 
-        if (IsOllamaProfile(profile))
+        if (await TryGetOllamaCapabilitiesAsync(profile, ct) is { } probed)
         {
-            try
-            {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(3));
-                var showUrl = $"{GetOllamaOrigin(profile.BaseUrl)}/api/show";
-                var payload = JsonSerializer.Serialize(new { name = profile.ModelId });
-                using var resp = await _http.PostAsync(showUrl, new StringContent(payload, Encoding.UTF8, "application/json"), cts.Token);
-                if (resp.IsSuccessStatusCode)
-                {
-                    var json = await resp.Content.ReadAsStringAsync(cts.Token);
-                    var caps = ParseOllamaShowCapabilities(json);
-                    _capabilityCache[key] = caps;
-                    return caps;
-                }
-            }
-            catch { }
+            _capabilityCache[key] = probed;
+            return probed;
         }
 
         return new ModelCapabilities(profile.SupportsVision, profile.SupportsNativeTools, false);
+    }
+
+    /// <summary>
+    /// Explicit Ollama capability probe. Returns null when the server did not answer or report capabilities,
+    /// so callers (e.g. auto-discovery) never mistake the optimistic profile defaults for a confirmed result.
+    /// </summary>
+    public async Task<ModelCapabilities?> TryGetOllamaCapabilitiesAsync(ProviderProfile profile, CancellationToken ct = default)
+    {
+        if (!IsOllamaProfile(profile)) return null;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            var showUrl = $"{GetOllamaOrigin(profile.BaseUrl)}/api/show";
+            var payload = JsonSerializer.Serialize(new { name = profile.ModelId });
+            using var resp = await _http.PostAsync(showUrl, new StringContent(payload, Encoding.UTF8, "application/json"), cts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+            var json = await resp.Content.ReadAsStringAsync(cts.Token);
+            return ParseOllamaShowCapabilities(json);
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -246,14 +253,48 @@ public sealed class UniversalLlmRouter : IDisposable
     /// <summary>Picks the fastest well-rounded Ollama model from installed tags (prefers fast vision+tools models).</summary>
     public static string PickBestOllamaModel(IReadOnlyList<string> models)
     {
-        if (models.Count == 0) return "qwen2.5vl:7b";
-        string[] preferred = ["qwen3.5:4b", "gemma4:e2b", "qwen2.5vl:7b", "gemma4:e4b", "qwen3.5:9b", "lfm2.5:8b", "deepseek-r1:8b"];
+        if (models.Count == 0) return "qwen3.5:4b";
+        // Models before qwen2.5vl:7b all expose the "tools" capability in Ollama. qwen2.5vl is vision-only
+        // in current Ollama builds so it belongs at the end: a model that cannot call tools cannot act.
+        string[] preferred = ["qwen3.5:4b", "gemma4:e2b", "qwen3.5:9b", "gemma4:e4b", "lfm2.5:8b", "deepseek-r1:8b", "qwen2.5vl:7b"];
         foreach (var pref in preferred)
         {
             var hit = models.FirstOrDefault(m => m.Equals(pref, StringComparison.OrdinalIgnoreCase));
             if (hit is not null) return hit;
         }
         return models[0];
+    }
+
+    /// <summary>True when the profile expects tools but the model cannot call them natively and the prompt must teach the text protocol.</summary>
+    public static bool ShouldInjectPromptTools(ProviderProfile profile, ModelCapabilities caps, string? toolsJsonArray) =>
+        profile.SupportsNativeTools
+        && !profile.CompactPromptMode
+        && !caps.SupportsTools
+        && !string.IsNullOrWhiteSpace(toolsJsonArray)
+        && toolsJsonArray.Trim() != "[]";
+
+    /// <summary>
+    /// Returns a copy of the conversation whose system message teaches the &lt;tool_call&gt; JSON protocol for models
+    /// without native function calling. The original history is not mutated.
+    /// </summary>
+    public static IReadOnlyList<ChatMessage> WithPromptToolInstructions(IReadOnlyList<ChatMessage> messages, string toolsJsonArray)
+    {
+        var protocol = """
+
+            TOOL PROTOCOL — the selected model does not expose native function calling, but Auther can still act.
+            When the user asks you to do something on the desktop, call the matching tool by emitting one or more blocks exactly like this:
+            <tool_call>{"name":"tool_name","arguments":{"arg":"value"}}</tool_call>
+            Rules: use only the tool names and argument names from the schema below; arguments must be a valid JSON object; emit one <tool_call> block per call; do not wrap the block in Markdown code fences; after the blocks, wait for the tool result instead of claiming the action already happened.
+            Available tools (JSON schema):
+            """ + toolsJsonArray;
+
+        var list = messages.ToList();
+        var sysIndex = list.FindIndex(m => m.Role == "system");
+        if (sysIndex >= 0)
+            list[sysIndex] = list[sysIndex] with { Content = list[sysIndex].Content + protocol };
+        else
+            list.Insert(0, new ChatMessage("system", protocol.TrimStart()));
+        return list;
     }
 
     public async IAsyncEnumerable<LlmStreamChunk> StreamChatAsync(
@@ -264,6 +305,14 @@ public sealed class UniversalLlmRouter : IDisposable
     {
         var compacted = CompactMessages(messages);
         var caps = await GetCapabilitiesAsync(profile, ct);
+        // Ollama can report a model without native tool support (e.g. qwen2.5vl:7b is completion+vision
+        // only). Rather than silently dropping the tools and leaving the model unable to act, teach the
+        // already-supported <tool_call> text protocol and let the fallback parser turn it into calls.
+        if (ShouldInjectPromptTools(profile, caps, toolsJsonArray))
+        {
+            compacted = WithPromptToolInstructions(compacted, toolsJsonArray!);
+            toolsJsonArray = null;
+        }
 
         if (IsOllamaProfile(profile))
         {
@@ -293,6 +342,8 @@ public sealed class UniversalLlmRouter : IDisposable
         var useVision = profile.SupportsVision && caps.SupportsVision;
         var useTools = profile.SupportsNativeTools && !profile.CompactPromptMode && caps.SupportsTools && !string.IsNullOrWhiteSpace(toolsJsonArray);
         var disableThink = caps.SupportsThinking;
+        var effectiveMessages = messages;
+        var promptToolsInjected = false;
 
         HttpResponseMessage? resp = null;
         string? lastErr = null;
@@ -300,7 +351,7 @@ public sealed class UniversalLlmRouter : IDisposable
         // Up to 3 attempts so capability mismatches (tools / images / think) self-heal cleanly
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var body = BuildOllamaNativePayload(profile, messages, useTools ? toolsJsonArray : null, useVision, disableThink);
+            var body = BuildOllamaNativePayload(profile, effectiveMessages, useTools ? toolsJsonArray : null, useVision, disableThink);
             using var req = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
@@ -332,6 +383,12 @@ public sealed class UniversalLlmRouter : IDisposable
                 if (useTools && errBody.Contains("tool", StringComparison.OrdinalIgnoreCase))
                 {
                     useTools = false;
+                    // Advertised tools were rejected: keep the turn able to act by teaching the text protocol.
+                    if (!promptToolsInjected && !string.IsNullOrWhiteSpace(toolsJsonArray))
+                    {
+                        effectiveMessages = WithPromptToolInstructions(effectiveMessages, toolsJsonArray);
+                        promptToolsInjected = true;
+                    }
                     changed = true;
                 }
                 if (useVision && (errBody.Contains("image", StringComparison.OrdinalIgnoreCase) || errBody.Contains("vision", StringComparison.OrdinalIgnoreCase)))
@@ -370,8 +427,18 @@ public sealed class UniversalLlmRouter : IDisposable
             var textAccumulator = new StringBuilder();
             var completedCalls = new List<ToolCallRequest>();
 
-            while (!ct.IsCancellationRequested && await reader.ReadLineAsync(ct) is { } line)
+            string? streamError = null;
+            while (!ct.IsCancellationRequested)
             {
+                string? line;
+                try { line = await reader.ReadLineAsync(ct); }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    // A dropped connection must surface as an error chunk, not an exception that ends the turn.
+                    streamError = $"Stream interrupted: {ex.Message}";
+                    break;
+                }
+                if (line is null) break;
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
                 if (TryParseOllamaNdjsonLine(line, out var rawDelta, out var lineToolCalls, out var done))
@@ -393,6 +460,17 @@ public sealed class UniversalLlmRouter : IDisposable
                         completedCalls.AddRange(lineToolCalls);
                     if (done) break;
                 }
+                else if (TryReadStreamError(line, out var err))
+                {
+                    streamError = err;
+                    break;
+                }
+            }
+
+            if (streamError is not null)
+            {
+                yield return new LlmStreamChunk(Done: true, Error: streamError);
+                yield break;
             }
 
             var flushed = thinkFilter.Flush();
@@ -430,6 +508,8 @@ public sealed class UniversalLlmRouter : IDisposable
         var url = profile.BaseUrl.TrimEnd('/') + "/chat/completions";
         var useVision = profile.SupportsVision && caps.SupportsVision;
         var useTools = profile.SupportsNativeTools && !profile.CompactPromptMode && caps.SupportsTools && !string.IsNullOrWhiteSpace(toolsJsonArray);
+        var effectiveMessages = messages;
+        var promptToolsInjected = false;
 
         HttpResponseMessage? resp = null;
         string? sendError = null;
@@ -437,7 +517,7 @@ public sealed class UniversalLlmRouter : IDisposable
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var effectiveProfile = profile with { SupportsVision = useVision, SupportsNativeTools = useTools };
-            var body = BuildRequestPayload(effectiveProfile, messages, useTools ? toolsJsonArray : null);
+            var body = BuildRequestPayload(effectiveProfile, effectiveMessages, useTools ? toolsJsonArray : null);
             using var req = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
@@ -469,6 +549,12 @@ public sealed class UniversalLlmRouter : IDisposable
                 if (useTools && err.Contains("tool", StringComparison.OrdinalIgnoreCase))
                 {
                     useTools = false;
+                    // Advertised tools were rejected: keep the turn able to act by teaching the text protocol.
+                    if (!promptToolsInjected && !string.IsNullOrWhiteSpace(toolsJsonArray))
+                    {
+                        effectiveMessages = WithPromptToolInstructions(effectiveMessages, toolsJsonArray);
+                        promptToolsInjected = true;
+                    }
                     changed = true;
                 }
                 if (useVision && (err.Contains("image", StringComparison.OrdinalIgnoreCase) || err.Contains("vision", StringComparison.OrdinalIgnoreCase) || err.Contains("multimodal", StringComparison.OrdinalIgnoreCase)))
@@ -502,10 +588,29 @@ public sealed class UniversalLlmRouter : IDisposable
             var nativeToolAccumulators = new Dictionary<int, (string Id, string Name, StringBuilder Args)>();
             var textAccumulator = new StringBuilder();
 
-            while (!ct.IsCancellationRequested && await reader.ReadLineAsync(ct) is { } line)
+            string? streamError = null;
+            while (!ct.IsCancellationRequested)
             {
+                string? line;
+                try { line = await reader.ReadLineAsync(ct); }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    // A dropped connection must surface as an error chunk, not an exception that ends the turn.
+                    streamError = $"Stream interrupted: {ex.Message}";
+                    break;
+                }
+                if (line is null) break;
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                if (!line.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    // Some gateways emit an error object or an "event: error" line without the data: prefix.
+                    if (TryReadStreamError(line, out var bareErr))
+                    {
+                        streamError = bareErr;
+                        break;
+                    }
+                    continue;
+                }
                 var data = line["data:".Length..].Trim();
                 if (data == "[DONE]") break;
 
@@ -533,6 +638,17 @@ public sealed class UniversalLlmRouter : IDisposable
                         nativeToolAccumulators[td.Index] = acc;
                     }
                 }
+                else if (TryReadStreamError(data, out var err))
+                {
+                    streamError = err;
+                    break;
+                }
+            }
+
+            if (streamError is not null)
+            {
+                yield return new LlmStreamChunk(Done: true, Error: streamError);
+                yield break;
             }
 
             var flushed = thinkFilter.Flush();
@@ -550,7 +666,7 @@ public sealed class UniversalLlmRouter : IDisposable
             foreach (var (_, acc) in nativeToolAccumulators.OrderBy(kv => kv.Key))
             {
                 if (!string.IsNullOrWhiteSpace(acc.Name))
-                    yield return new LlmStreamChunk(CompletedToolCall: new ToolCallRequest(acc.Id, acc.Name.Trim(), acc.Args.ToString()));
+                    yield return new LlmStreamChunk(CompletedToolCall: new ToolCallRequest(acc.Id, acc.Name.Trim(), NormalizeArgs(acc.Args.ToString())));
             }
 
             if (nativeToolAccumulators.Count == 0 && textAccumulator.Length > 0)
@@ -636,7 +752,7 @@ public sealed class UniversalLlmRouter : IDisposable
                         if (string.IsNullOrWhiteSpace(name)) continue;
                         var argsJson = "{}";
                         if (fn.TryGetProperty("arguments", out var aEl))
-                            argsJson = aEl.ValueKind == JsonValueKind.String ? aEl.GetString() ?? "{}" : aEl.GetRawText();
+                            argsJson = aEl.ValueKind == JsonValueKind.String ? NormalizeArgs(aEl.GetString()) : aEl.GetRawText();
                         toolCalls.Add(new ToolCallRequest(Guid.NewGuid().ToString("N")[..8], name.Trim(), argsJson));
                     }
                 }
@@ -671,6 +787,11 @@ public sealed class UniversalLlmRouter : IDisposable
             nonSystem = nonSystem.Skip(dropped).ToList();
         }
 
+        // Enforce the character budget on its own: drop the oldest non-system turns until it fits
+        // (the latest user message is always kept).
+        while (nonSystem.Count > 1 && nonSystem.Sum(m => m.Content.Length) > maxCharsBudget)
+            nonSystem.RemoveAt(0);
+
         // Keep image payload only on the most recent user message to minimize bandwidth
         var lastImgIdx = nonSystem.FindLastIndex(m => !string.IsNullOrEmpty(m.ImageBase64Jpeg));
         for (var i = 0; i < nonSystem.Count; i++)
@@ -702,7 +823,7 @@ public sealed class UniversalLlmRouter : IDisposable
                 if (root.TryGetProperty("arguments", out var argsEl))
                 {
                     argsJson = argsEl.ValueKind == JsonValueKind.String
-                        ? argsEl.GetString() ?? "{}"
+                        ? NormalizeArgs(argsEl.GetString())
                         : argsEl.GetRawText();
                 }
 
@@ -736,14 +857,16 @@ public sealed class UniversalLlmRouter : IDisposable
             {
                 foreach (var tc in tcArr.EnumerateArray())
                 {
-                    var idx = tc.TryGetProperty("index", out var iEl) ? iEl.GetInt32() : 0;
-                    var id = tc.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                    // Continuation chunks may carry JSON null for id/name; a non-string value must not
+                    // discard the arguments fragment in the same delta.
+                    var idx = tc.TryGetProperty("index", out var iEl) && iEl.ValueKind == JsonValueKind.Number ? iEl.GetInt32() : 0;
+                    var id = tc.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
                     string? name = null;
                     string? args = null;
-                    if (tc.TryGetProperty("function", out var fn))
+                    if (tc.TryGetProperty("function", out var fn) && fn.ValueKind == JsonValueKind.Object)
                     {
-                        if (fn.TryGetProperty("name", out var nEl)) name = nEl.GetString();
-                        if (fn.TryGetProperty("arguments", out var aEl)) args = aEl.GetString();
+                        if (fn.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String) name = nEl.GetString();
+                        if (fn.TryGetProperty("arguments", out var aEl) && aEl.ValueKind == JsonValueKind.String) args = aEl.GetString();
                     }
                     toolDeltas.Add((idx, id, name, args));
                 }
@@ -756,6 +879,29 @@ public sealed class UniversalLlmRouter : IDisposable
         }
     }
 
+    /// <summary>Empty or whitespace argument buffers (no-argument calls, dropped streams) become an empty JSON object so tool handlers never parse an empty string.</summary>
+    internal static string NormalizeArgs(string? args) => string.IsNullOrWhiteSpace(args) ? "{}" : args;
+
+    /// <summary>Reads an in-band error object (an "error" property holding a string or an object with "message") that a gateway emits mid-stream.</summary>
+    internal static bool TryReadStreamError(string json, out string error)
+    {
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("error", out var err)) return false;
+            error = err.ValueKind switch
+            {
+                JsonValueKind.String => err.GetString() ?? string.Empty,
+                JsonValueKind.Object when err.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String => m.GetString() ?? string.Empty,
+                _ => err.GetRawText()
+            };
+            return !string.IsNullOrWhiteSpace(error);
+        }
+        catch (JsonException) { return false; }
+    }
+
     private void ApplyAuthHeaders(HttpRequestMessage req, ProviderProfile profile)
     {
         var apiKey = _secrets.ReadSecret(profile.SecretKeyId);
@@ -763,7 +909,16 @@ public sealed class UniversalLlmRouter : IDisposable
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
         foreach (var (k, v) in profile.CustomHeaders)
-            req.Headers.TryAddWithoutValidation(k, v);
+        {
+            // Header secrets never live in the profile JSON: a "secret:<keyId>" value is resolved from the credential store per request.
+            var value = v;
+            if (v.StartsWith("secret:", StringComparison.Ordinal))
+            {
+                value = _secrets.ReadSecret(v["secret:".Length..]) ?? string.Empty;
+                if (string.IsNullOrEmpty(value)) continue;
+            }
+            req.Headers.TryAddWithoutValidation(k, value);
+        }
     }
 
     private static string BuildRequestPayload(

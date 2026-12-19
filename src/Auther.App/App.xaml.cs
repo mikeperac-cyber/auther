@@ -11,6 +11,7 @@ using Auther.Core.Storage;
 using Auther.Drawing;
 using Auther.Drawing3D;
 using Auther.Platform;
+using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -55,7 +56,13 @@ public sealed partial class App : Application
     private ArcNotchWindow? _notchWindow;
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _wakeEvent;
+    private EventWaitHandle? _wakeAckEvent;
     private CancellationTokenSource? _wakeLoopCts;
+
+    private const string SingleInstanceMutexName = @"Local\AutherDesktopSingleInstanceMutex";
+    private const string WakeEventName = @"Local\AutherDesktopWakeEvent";
+    /// <summary>Set by the running instance once it has handled a wake signal (single-instance liveness probe).</summary>
+    private const string WakeAckEventName = @"Local\AutherDesktopWakeAckEvent";
 
     // Push-to-talk voice session (Ctrl+Alt), HeyClicky-style: pill-only, never opens the window.
     private CancellationTokenSource? _pttCts;
@@ -67,6 +74,12 @@ public sealed partial class App : Application
     private readonly ConcurrentDictionary<string, AgentJobStatus> _announcedJobStatus = new();
     private DispatcherQueueTimer? _fullscreenTimer;
     private bool _lastFullscreen;
+    private bool _shuttingDown;
+    private bool _resourcesReleased;
+    private bool _fatalDialogShown;
+
+    /// <summary>Raised whenever the safety mode changes from any surface (Settings or the notch chip).</summary>
+    public event EventHandler<SafetyMode>? SafetyModeChanged;
 
     public App()
     {
@@ -99,10 +112,14 @@ public sealed partial class App : Application
         BrowserBridge = new BrowserBridgeServer();
         ToolExecutor = new DesktopToolExecutor(Capture, Uia, Input, Overlay, Studio3D, Safety, Mcp, BrowserBridge, Database, ScreenReader);
         OneBrain = new OneBrainSession(LlmRouter, ToolExecutor, Capture, Uia, Audio, Secrets, Database, ScreenReader);
+        OneBrain.McpToolCatalogProvider = () => McpClientManager.BuildToolCatalogText(Mcp.GetCachedTools());
         Dictation = new DictationController(Audio, Input, Uia, Secrets, Database, LocalStt);
         Dictation.CustomVocabularyProvider = () => Preferences?.DictationCustomWords ?? string.Empty;
         Workspaces = new JobWorkspaceManager();
         Jobs = new AutonomousJobRunner(Database, Workspaces, LlmRouter, ToolExecutor, OneBrain);
+        // Jobs left Running by a crash would otherwise count toward the 8-job limit forever.
+        try { Jobs.MarkInterruptedJobsAsFailed(); }
+        catch (Exception ex) { LogCrash("StartupJobSweep", ex); }
         Routines = new RoutineScheduler(Database, OnRoutineDueAsync, autoStart: true);
         Suggestions = new TaskSuggestionService(LlmRouter, Database);
         Hotkeys = new GlobalHotkeyService();
@@ -132,6 +149,13 @@ public sealed partial class App : Application
         _notchWindow?.ApplyCaptureAffinity();
     }
 
+    /// <summary>Changes the safety mode and notifies every surface that displays it.</summary>
+    public void SetSafetyMode(SafetyMode mode)
+    {
+        OneBrain.SafetyMode = mode;
+        SafetyModeChanged?.Invoke(this, mode);
+    }
+
     public string? GetActiveTtsApiKey(AudioConfig? config = null)
     {
         var cfg = config ?? OneBrain.AudioConfig;
@@ -144,10 +168,10 @@ public sealed partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // Single-instance guard: if a healthy Auther instance is already visible on this desktop
-        // (or just started within the last 3 seconds), wake its Dynamic Island and exit.
-        // If a stale/windowless/other-desktop ghost process is holding the mutex, terminate it and launch cleanly.
-        _singleInstanceMutex = new Mutex(initiallyOwned: true, name: "Local\\AutherDesktopSingleInstanceMutex", out var createdNew);
+        // Single-instance guard: a second launch wakes the running instance's Dynamic Island and exits.
+        // A healthy instance can own no visible window (idle-hidden notch, hidden companion cursor), so its wake
+        // event is signalled first and only a process that fails to answer counts as a ghost and is terminated.
+        _singleInstanceMutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
             var others = System.Diagnostics.Process.GetProcessesByName("Auther.App")
@@ -155,29 +179,13 @@ public sealed partial class App : Application
                 .ToList();
             try
             {
-                var hasHealthyOther = others.Any(p =>
+                if (TryWakeExistingInstance(others))
                 {
-                    try
-                    {
-                        return p.MainWindowHandle != nint.Zero ||
-                               (DateTime.Now - p.StartTime) < TimeSpan.FromSeconds(3);
-                    }
-                    catch { return false; }
-                });
-
-                if (hasHealthyOther)
-                {
-                    try
-                    {
-                        using var existingWake = EventWaitHandle.OpenExisting("Local\\AutherDesktopWakeEvent");
-                        existingWake.Set();
-                    }
-                    catch { }
                     Exit();
                     return;
                 }
 
-                // Clean up any stale windowless/hidden ghost processes so user launches always succeed
+                // Nothing answered: stale ghost processes are holding the mutex — clear them so this launch succeeds.
                 foreach (var z in others)
                 {
                     try { z.Kill(entireProcessTree: true); z.WaitForExit(1500); } catch { }
@@ -192,10 +200,12 @@ public sealed partial class App : Application
             }
 
             try { _singleInstanceMutex.Dispose(); } catch { }
-            _singleInstanceMutex = new Mutex(initiallyOwned: true, name: "Local\\AutherDesktopSingleInstanceMutex", out _);
+            _singleInstanceMutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out _);
         }
 
-        _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\AutherDesktopWakeEvent");
+        // The acknowledgement exists before the wake event, so a launching instance never finds one without the other.
+        _wakeAckEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeAckEventName);
+        _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
         _wakeLoopCts = new CancellationTokenSource();
         _ = Task.Run(() => ListenForExternalWake(_wakeLoopCts.Token));
 
@@ -203,7 +213,6 @@ public sealed partial class App : Application
         try { ScrollFollower.Start(); } catch { }
         try { Hotkeys.Start(); } catch { }
         try { Tray.Start(); } catch { }
-        Studio3D.TryInitializeGpu();
 
         // 1. Full-screen animated pen & reading spotlight overlay (click-through, hidden until marks exist)
         DrawingOverlay = new DrawingOverlayWindow(this);
@@ -346,11 +355,43 @@ public sealed partial class App : Application
 
         // Background auto-discovery of local LLM servers + warmup of Kokoro-82M TTS & Whisper.cpp STT
         _ = Task.Run(AutoDiscoverLocalServerAsync);
+        // Populate the MCP tool cache once so the model can see connected servers without visiting Settings.
+        _ = Task.Run(async () => { try { await Mcp.RefreshToolsAsync(); } catch { } });
         _ = Task.Run(() => Audio.WarmupLocalNeuralAsync());
         _ = Task.Run(() => LocalStt.WarmupAsync(OneBrain.AudioConfig.Language));
 
         // Proactive screen awareness: keep OCR context warm so spoken requests already "see" the screen.
         _ = ScreenWarmLoopAsync();
+
+        // Developer smoke check: launch with --smoke-studio to open the 3D studio directly and exit 0/1.
+        if (Environment.GetCommandLineArgs().Any(a => a.Equals("--smoke-studio", StringComparison.OrdinalIgnoreCase)))
+            _ = RunStudioSmokeAsync();
+    }
+
+    /// <summary>Opens the 3D studio window without a model turn, waits, writes auther-smoke.log and exits.</summary>
+    private async Task RunStudioSmokeAsync()
+    {
+        var ok = false;
+        var detail = string.Empty;
+        try
+        {
+            await Task.Delay(1200);
+            ok = _notchWindow?.OpenStudio3DForSmoke() == true;
+            await Task.Delay(1500);
+            ok = ok && _notchWindow?.HasStudioWindow == true;
+            detail = ok ? "studio window open" : "studio window missing";
+        }
+        catch (Exception ex) { detail = $"{ex.GetType().Name}: {ex.Message}"; }
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Auther");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "auther-smoke.log"),
+                $"{DateTimeOffset.Now:O} {(ok ? "PASS" : "FAIL")} {detail}{Environment.NewLine}");
+        }
+        catch { }
+        CleanupResources();
+        Environment.Exit(ok ? 0 : 1);
     }
 
     /// <summary>Periodically refreshes the warm screen-reading snapshot while the app is idle.</summary>
@@ -408,7 +449,11 @@ public sealed partial class App : Application
             {
                 var idx = WaitHandle.WaitAny(handles);
                 if (idx == 0)
+                {
                     _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.OpenAndFocusSheet());
+                    // Answer the launching instance: this process is alive, hidden windows or not.
+                    try { _wakeAckEvent?.Set(); } catch { }
+                }
                 else
                     break;
             }
@@ -416,15 +461,61 @@ public sealed partial class App : Application
         catch { }
     }
 
+    /// <summary>
+    /// Signals the running instance's wake event and waits ~1.5 s for its acknowledgement. A healthy instance may
+    /// own no visible window (idle-hidden notch, hidden cursor), so only silence counts as a ghost; an instance
+    /// that started moments ago may not have installed its wake loop yet and gets the benefit of the doubt.
+    /// </summary>
+    private static bool TryWakeExistingInstance(List<System.Diagnostics.Process> others)
+    {
+        if (others.Count == 0) return false;
+
+        static bool JustStarted(System.Diagnostics.Process p)
+        {
+            try { return DateTime.Now - p.StartTime < TimeSpan.FromSeconds(3); }
+            catch { return false; }
+        }
+
+        if (others.All(JustStarted)) return true;
+        try
+        {
+            using var existingWake = EventWaitHandle.OpenExisting(WakeEventName);
+            using var ack = EventWaitHandle.OpenExisting(WakeAckEventName);
+            ack.Reset();
+            existingWake.Set();
+            return ack.WaitOne(TimeSpan.FromMilliseconds(1500));
+        }
+        catch
+        {
+            // The holder never got as far as installing its wake loop.
+            return others.Any(JustStarted);
+        }
+    }
+
+    /// <summary>Releases every disposable service once, in reverse construction order (dependents before dependencies).</summary>
     private void CleanupResources()
     {
+        if (_resourcesReleased) return;
+        _resourcesReleased = true;
+        _shuttingDown = true;
         try { _wakeLoopCts?.Cancel(); } catch { }
         try { Tray.Dispose(); } catch { }
         try { Hotkeys.Dispose(); } catch { }
+        try { Routines.Dispose(); } catch { }
+        try { Dictation.Dispose(); } catch { }
+        try { BrowserBridge.Stop(); } catch { }
+        // IAsyncDisposable: wait (bounded) for the MCP child processes to shut down so none outlive the app.
+        try { Mcp.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5)); } catch { }
+        try { LlmRouter.Dispose(); } catch { }
+        try { Studio3D.Dispose(); } catch { }
+        try { Overlay.Dispose(); } catch { }
+        try { Foley.Dispose(); } catch { }
         try { ScrollFollower.Dispose(); } catch { }
         try { LocalStt.Dispose(); } catch { }
         try { Audio.Dispose(); } catch { }
+        try { Database.Dispose(); } catch { }
         try { _wakeEvent?.Dispose(); } catch { }
+        try { _wakeAckEvent?.Dispose(); } catch { }
         try { _singleInstanceMutex?.Dispose(); } catch { }
     }
 
@@ -539,36 +630,59 @@ public sealed partial class App : Application
     {
         try
         {
+            // Snapshot the active profile before any await: the user can switch providers from Settings
+            // while discovery is running, and a stale result must not overwrite that choice.
+            var activeSnapshot = ActiveProfile;
             // Retry a few times: Ollama may be started after Auther launches.
             IReadOnlyList<DiscoveredServer> found = [];
+            var triedOllamaStart = false;
             for (var attempt = 0; attempt < 4 && found.Count == 0; attempt++)
             {
                 if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(15));
                 found = await LlmRouter.ProbeLocalServersAsync();
+                // A cold machine has Ollama installed but not running. Start it for the active local
+                // profile so the first spoken request can be understood and acted on without a manual launch.
+                if (found.Count == 0 && !triedOllamaStart && UniversalLlmRouter.IsOllamaProfile(ActiveProfile))
+                {
+                    triedOllamaStart = true;
+                    var started = await OllamaServerLauncher.TryStartAsync(ActiveProfile.BaseUrl, LogTraceLine);
+                    LogTraceLine($"ollama autostart: {(started ? "server reachable" : "server not reachable")}");
+                    if (started) found = await LlmRouter.ProbeLocalServersAsync();
+                }
             }
             if (found.Count == 0 || found[0].Models.Count == 0) return;
 
             var best = found[0];
-            var isUsingLocal = UniversalLlmRouter.IsOllamaProfile(ActiveProfile) ||
-                               ActiveProfile.Id == "local-ollama";
+            var isUsingLocal = UniversalLlmRouter.IsOllamaProfile(activeSnapshot) ||
+                               activeSnapshot.Id == "local-ollama";
             if (isUsingLocal)
             {
-                var currentExists = best.Models.Any(m => m.Equals(ActiveProfile.ModelId, StringComparison.OrdinalIgnoreCase));
-                // Preferred daily driver: qwen2.5vl:7b — best vision+tools fit for 8GB VRAM.
-                var preferred = best.Models.FirstOrDefault(m =>
-                    m.Equals("qwen2.5vl:7b", StringComparison.OrdinalIgnoreCase));
-                var chosenModel = preferred
-                    ?? (currentExists ? ActiveProfile.ModelId : UniversalLlmRouter.PickBestOllamaModel(best.Models));
+                var currentExists = best.Models.Any(m => m.Equals(activeSnapshot.ModelId, StringComparison.OrdinalIgnoreCase));
+                // Keep the user's model only while it can actually call tools. qwen2.5vl:7b is vision-only in
+                // current Ollama builds; with no tool capability the model cannot act on a spoken request.
+                // Only an explicit /api/show result counts as confirmation (null = unknown -> pick a safe default).
+                var currentCaps = currentExists
+                    ? await LlmRouter.TryGetOllamaCapabilitiesAsync(activeSnapshot)
+                    : null;
+                if (!string.Equals(ActiveProfile.Id, activeSnapshot.Id, StringComparison.OrdinalIgnoreCase))
+                    return; // user switched profiles while we were probing: discard this stale discovery
+                var chosenModel = currentExists && currentCaps?.SupportsTools == true
+                    ? activeSnapshot.ModelId
+                    : UniversalLlmRouter.PickBestOllamaModel(best.Models);
 
-                ActiveProfile = ActiveProfile with
+                var updated = activeSnapshot with
                 {
                     Name = best.Name,
                     Kind = best.Kind,
                     BaseUrl = best.BaseUrl,
                     ModelId = chosenModel
                 };
-                Database.SaveProfile(ActiveProfile);
-                _ = await LlmRouter.GetCapabilitiesAsync(ActiveProfile);
+                ActiveProfile = updated;
+                Database.SaveProfile(updated);
+                // SaveProfile alone would leave the active id pointing at a different profile, so the next
+                // launch would silently drift back to another model. Pin the chosen profile as active.
+                Database.SaveActiveProfileId(updated.Id);
+                _ = await LlmRouter.GetCapabilitiesAsync(updated);
                 _notchWindow?.DispatcherQueue.TryEnqueue(() => _notchWindow.RefreshActiveModelDisplay());
                 // Single-model invariant: eject every other resident Ollama model from VRAM,
                 // then pre-load the chosen model so the first request skips load latency.
@@ -593,7 +707,12 @@ public sealed partial class App : Application
     private ProviderProfile EnsureDefaultProfile()
     {
         var existing = Database.LoadProfiles();
-        if (existing.Count > 0) return existing[0];
+        if (existing.Count > 0)
+        {
+            // Come back on the profile the user activated; fall back to the first one when it no longer exists.
+            var activeId = Database.LoadActiveProfileId();
+            return existing.FirstOrDefault(p => p.Id == activeId) ?? existing[0];
+        }
 
         var ollama = new ProviderProfile
         {
@@ -611,7 +730,11 @@ public sealed partial class App : Application
 
     private async Task OnRoutineDueAsync(AgentRoutine routine)
     {
-        await Jobs.StartJobAsync(ActiveProfile, routine.Name, routine.GoalPrompt, OneBrain.SafetyMode);
+        var job = await Jobs.StartJobAsync(ActiveProfile, routine.Name, routine.GoalPrompt, OneBrain.SafetyMode);
+        // A job refused by the active-job limit never ran: report it so the scheduler keeps the routine
+        // due and retries on the next tick instead of silently skipping a whole interval.
+        if (job.Status == AgentJobStatus.Failed && job.Summary?.Contains("Too many active jobs", StringComparison.OrdinalIgnoreCase) == true)
+            throw new InvalidOperationException(job.Summary);
     }
 
     /// <summary>
@@ -774,23 +897,34 @@ public sealed partial class App : Application
         try
         {
             _captureYieldHandles.Clear();
+            var candidates = new List<nint>();
             void Add(Window? w)
             {
                 if (w is null) return;
-                try { _captureYieldHandles.Add(WindowNative.GetWindowHandle(w)); } catch { }
+                try { candidates.Add(WindowNative.GetWindowHandle(w)); } catch { }
             }
             Add(_notchWindow);
             Add(CompanionCursor);
             Add(DrawingOverlay);
             Add(InkNotepad);
+            Add(_board);
+            Add(_chips);
             if (_notchWindow is not null)
-                foreach (var h in _notchWindow.GetAuxWindowHandles()) _captureYieldHandles.Add(h);
-            foreach (var h in _captureYieldHandles) Win32WindowHelper.SetWindowVisible(h, false);
+                candidates.AddRange(_notchWindow.GetAuxWindowHandles());
+            foreach (var h in candidates.Distinct())
+            {
+                // Only windows that are on screen now are hidden, so only those come back afterwards: an
+                // idle-hidden notch, a hidden companion cursor or a minimized window must stay as it was.
+                if (h == nint.Zero || !IsWindowVisible(h) || IsIconic(h)) continue;
+                _captureYieldHandles.Add(h);
+                Win32WindowHelper.SetWindowVisible(h, false);
+            }
             await Task.Delay(70);
         }
         catch { }
     }
 
+    /// <summary>Brings back exactly the windows the capture yield hid (see HideOwnWindowsForCaptureAsync).</summary>
     private Task ShowOwnWindowsAfterCaptureAsync()
     {
         try { foreach (var h in _captureYieldHandles) Win32WindowHelper.SetWindowVisible(h, true); }
@@ -868,11 +1002,64 @@ public sealed partial class App : Application
         catch { }
     }
 
-    private static void OnAppUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    private void OnAppUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
-        LogCrash($"Xaml.UnhandledException: {e.Message}", e.Exception);
+        var ex = e.Exception;
+        LogCrash($"Xaml.UnhandledException: {e.Message}", ex);
+
+        // Transient I/O and network failures, and a cancelled task while the app is running, are recoverable.
+        if (ex is HttpRequestException or IOException or TimeoutException
+            || (ex is OperationCanceledException && !_shuttingDown))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // Anything else may leave XAML inconsistent: keep the process alive only long enough to tell
+        // the user, then quit instead of carrying on silently.
         e.Handled = true;
+        if (_shuttingDown) return;
+        _ = ShowFatalErrorDialogAsync(ex);
     }
+
+    /// <summary>Reports a non-recoverable UI-thread exception and quits cleanly once the user acknowledges it.</summary>
+    private async Task ShowFatalErrorDialogAsync(Exception ex)
+    {
+        if (_fatalDialogShown) return;
+        _fatalDialogShown = true;
+        var message = $"{ex.GetType().Name}: {ex.Message}\n\nAuther cannot continue safely and will quit. " +
+                      "Details were written to auther-crash.log.";
+        try
+        {
+            var root = (_notchWindow?.Content as UIElement)?.XamlRoot;
+            if (root is not null)
+            {
+                var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
+                {
+                    Title = "Auther hit an unexpected error",
+                    Content = new Microsoft.UI.Xaml.Controls.TextBlock { Text = message, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap },
+                    CloseButtonText = "Quit",
+                    DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,
+                    XamlRoot = root
+                };
+                await dialog.ShowAsync();
+            }
+            else
+            {
+                // No XAML tree to host a dialog (e.g. a window failed to initialize).
+                MessageBoxW(nint.Zero, message, "Auther", 0x10 /* MB_ICONERROR */ | 0x0 /* MB_OK */);
+            }
+        }
+        catch { }
+        CleanupResources();
+        Exit();
+        Environment.Exit(1);
+    }
+
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hWnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint hWnd);
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(nint hWnd, string text, string caption, uint type);
 
     private static void LogCrash(string source, Exception? ex)
     {

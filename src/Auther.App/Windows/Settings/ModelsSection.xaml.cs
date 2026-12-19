@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Auther.Contracts;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -10,6 +11,11 @@ public sealed partial class ModelsSection : UserControl
     private readonly List<string> _detectedModelIds = new();
     private bool _populatingModels;
 
+    /// <summary>Header names whose values are credentials and must never be persisted inside the profile.</summary>
+    private static readonly Regex SensitiveHeaderName = new(@"(?i)(key|token|auth|secret|bearer|cookie)", RegexOptions.Compiled);
+    /// <summary>Profile value standing in for a header whose real value lives in the secret store under the key id that follows.</summary>
+    private const string HeaderSecretPrefix = "secret:";
+
     public ModelsSection(App app)
     {
         _app = app;
@@ -17,7 +23,59 @@ public sealed partial class ModelsSection : UserControl
         ProfileNameBox.Text = _app.ActiveProfile.Name;
         BaseUrlBox.Text = _app.ActiveProfile.BaseUrl;
         ModelIdBox.Text = _app.ActiveProfile.ModelId;
+        CustomHeadersBox.Text = FormatHeaders(_app.ActiveProfile);
         _ = LoadDetectedModelsAsync();
+    }
+
+    /// <summary>Editor text for a profile's headers; a stored secret reference is shown as an empty value.</summary>
+    private static string FormatHeaders(ProviderProfile profile) =>
+        string.Join(Environment.NewLine, profile.CustomHeaders.Select(kv =>
+            $"{kv.Key}: {(IsSecretReference(kv.Value) ? string.Empty : kv.Value)}"));
+
+    private static bool IsSecretReference(string value) =>
+        value.StartsWith(HeaderSecretPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Parses "Name: Value" lines, trimming names and skipping blank or nameless ones.</summary>
+    private static List<(string Name, string Value)> ParseHeaders(string text)
+    {
+        var headers = new List<(string Name, string Value)>();
+        foreach (var rawLine in text.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            var sep = line.IndexOf(':');
+            if (sep <= 0) continue;
+            var name = line[..sep].Trim();
+            if (name.Length == 0) continue;
+            headers.Add((name, line[(sep + 1)..].Trim()));
+        }
+        return headers;
+    }
+
+    /// <summary>
+    /// Moves credential-like header values into the secret store and leaves a reference the router resolves at
+    /// request time; a sensitive header left blank keeps the reference already stored for it.
+    /// </summary>
+    private Dictionary<string, string> ProtectHeaders(IEnumerable<(string Name, string Value)> headers, string profileId)
+    {
+        var result = new Dictionary<string, string>();
+        foreach (var (name, value) in headers)
+        {
+            if (!SensitiveHeaderName.IsMatch(name))
+            {
+                result[name] = value;
+                continue;
+            }
+            if (value.Length == 0)
+            {
+                if (_app.ActiveProfile.CustomHeaders.TryGetValue(name, out var stored) && IsSecretReference(stored))
+                    result[name] = stored;
+                continue;
+            }
+            var keyId = $"header:{profileId}:{name}";
+            _app.Secrets.SaveSecret(keyId, value);
+            result[name] = HeaderSecretPrefix + keyId;
+        }
+        return result;
     }
 
     private async Task LoadDetectedModelsAsync()
@@ -77,6 +135,7 @@ public sealed partial class ModelsSection : UserControl
             ModelId = chosen
         };
         _app.Database.SaveProfile(updated);
+        _app.Database.SaveActiveProfileId(updated.Id);
         _app.ActiveProfile = updated;
         ProviderStatusText.Text = $"Switched active model to {chosen} (capabilities auto-detected on demand).";
         if (Auther.Core.Llm.UniversalLlmRouter.IsOllamaProfile(updated))
@@ -85,17 +144,31 @@ public sealed partial class ModelsSection : UserControl
 
     private async void OnTestModelClicked(object sender, RoutedEventArgs e)
     {
+        string? tempSecretKeyId = null;
         try
         {
             TestModelButton.IsEnabled = false;
             var model = string.IsNullOrWhiteSpace(ModelIdBox.Text) ? _app.ActiveProfile.ModelId : ModelIdBox.Text.Trim();
             var url = string.IsNullOrWhiteSpace(BaseUrlBox.Text) ? _app.ActiveProfile.BaseUrl : BaseUrlBox.Text.Trim();
-            var testProfile = _app.ActiveProfile with
+            var kind = url.Contains(":11434", StringComparison.OrdinalIgnoreCase) ? ProviderKind.Ollama : _app.ActiveProfile.Kind;
+            var apiKey = ApiKeyBox.Password;
+
+            // The stored key belongs to the active profile's endpoint only: it is never sent to a different base URL.
+            if (apiKey.Length == 0 && !SameEndpoint(url, _app.ActiveProfile.BaseUrl))
             {
-                ModelId = model,
-                BaseUrl = url,
-                Kind = url.Contains(":11434", StringComparison.OrdinalIgnoreCase) ? ProviderKind.Ollama : _app.ActiveProfile.Kind
-            };
+                ProviderStatusText.Text = $"Enter an API key for {url} before testing — Auther never sends another provider's saved key to a different base URL.";
+                return;
+            }
+
+            var testProfile = _app.ActiveProfile with { ModelId = model, BaseUrl = url, Kind = kind };
+            if (apiKey.Length > 0)
+            {
+                // A throwaway profile id (hence secret key provider:test:<guid>) holds what was typed in the
+                // box, so a freshly pasted key is the one tested and no stored key is reused for the test.
+                testProfile = testProfile with { Id = "test:" + Guid.NewGuid().ToString("N") };
+                tempSecretKeyId = testProfile.SecretKeyId;
+                _app.Secrets.SaveSecret(tempSecretKeyId, apiKey);
+            }
 
             ProviderStatusText.Text = $"Testing {model} (native fast mode)…";
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -120,9 +193,16 @@ public sealed partial class ModelsSection : UserControl
         }
         finally
         {
+            if (tempSecretKeyId is not null)
+            {
+                try { _app.Secrets.DeleteSecret(tempSecretKeyId); } catch { }
+            }
             TestModelButton.IsEnabled = true;
         }
     }
+
+    private static bool SameEndpoint(string a, string b) =>
+        string.Equals(a.Trim().TrimEnd('/'), b.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
     private void OnProviderPresetClicked(object sender, RoutedEventArgs e)
     {
@@ -146,7 +226,13 @@ public sealed partial class ModelsSection : UserControl
 
     private void OnSaveProfileClicked(object sender, RoutedEventArgs e)
     {
-        var id = ProfileNameBox.Text.Trim().ToLowerInvariant().Replace(" ", "-");
+        var profileName = string.IsNullOrWhiteSpace(ProfileNameBox.Text) ? "Custom Profile" : ProfileNameBox.Text.Trim();
+        // Editing the active profile keeps its id (and therefore its stored API key, headers and active
+        // selection). Deriving a brand-new slug on every save used to orphan keys and create duplicates.
+        var active = _app.ActiveProfile;
+        var id = string.Equals(profileName, active.Name, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(active.Id)
+            ? active.Id
+            : profileName.ToLowerInvariant().Replace(" ", "-");
         if (string.IsNullOrWhiteSpace(id)) id = "custom-profile";
 
         var baseUrl = BaseUrlBox.Text.Trim();
@@ -159,19 +245,27 @@ public sealed partial class ModelsSection : UserControl
         var profile = new ProviderProfile
         {
             Id = id,
-            Name = string.IsNullOrWhiteSpace(ProfileNameBox.Text) ? "Custom Profile" : ProfileNameBox.Text.Trim(),
+            Name = profileName,
             Kind = kind,
             BaseUrl = baseUrl,
             ModelId = ModelIdBox.Text.Trim(),
             SupportsNativeTools = true,
-            SupportsVision = true
+            SupportsVision = true,
+            CustomHeaders = ProtectHeaders(ParseHeaders(CustomHeadersBox.Text), id)
         };
         _app.Database.SaveProfile(profile);
-        if (!string.IsNullOrWhiteSpace(ApiKeyBox.Password))
+        var keyEntered = !string.IsNullOrWhiteSpace(ApiKeyBox.Password);
+        if (keyEntered)
+        {
             _app.Secrets.SaveSecret(profile.SecretKeyId, ApiKeyBox.Password);
+            ApiKeyBox.Password = string.Empty;
+        }
+        _app.Database.SaveActiveProfileId(profile.Id);
 
         _app.ActiveProfile = profile;
-        ProviderStatusText.Text = $"Activated '{profile.Name}' ({profile.ModelId}). API key saved to Windows Credential Manager.";
+        ProviderStatusText.Text = keyEntered
+            ? $"Activated '{profile.Name}' ({profile.ModelId}). API key saved to Windows Credential Manager."
+            : $"Activated '{profile.Name}' ({profile.ModelId}).";
         if (Auther.Core.Llm.UniversalLlmRouter.IsOllamaProfile(profile))
             _ = _app.LlmRouter.UnloadOtherOllamaModelsAsync(profile.BaseUrl, profile.ModelId);
     }
@@ -184,7 +278,14 @@ public sealed partial class ModelsSection : UserControl
             var found = await _app.LlmRouter.ProbeLocalServersAsync();
             if (found.Count == 0)
             {
-                ProviderStatusText.Text = "No local OpenAI-compatible servers responded.";
+                // A Probe click is also the natural place to wake a cold local Ollama install.
+                ProviderStatusText.Text = "No local server answered — trying to start Ollama…";
+                if (await Auther.Core.Llm.OllamaServerLauncher.TryStartAsync("http://localhost:11434/v1"))
+                    found = await _app.LlmRouter.ProbeLocalServersAsync();
+            }
+            if (found.Count == 0)
+            {
+                ProviderStatusText.Text = "No local OpenAI-compatible servers responded (Ollama not installed or not startable).";
                 return;
             }
             var first = found[0];

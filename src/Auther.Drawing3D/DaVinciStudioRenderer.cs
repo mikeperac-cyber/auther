@@ -1,59 +1,19 @@
 using System.Numerics;
-using Vortice.D3DCompiler;
-using Vortice.Direct3D;
-using Vortice.Direct3D11;
 
 namespace Auther.Drawing3D;
 
 /// <summary>
-/// Vortice Direct3D11 DaVinci Studio Renderer managing HLSL ink-and-seam shaders,
-/// orbit camera matrices, exploded-view interpolation, and GPU picking state.
+/// DaVinci Studio scene state: the active scene, orbit camera matrices, exploded-view interpolation and
+/// picking. Studio3DWindow paints the scene with its CPU painter, so no GPU resources are held here.
 /// </summary>
 public sealed class DaVinciStudioRenderer : IDisposable
 {
-    private ID3D11Device? _device;
-    private ID3D11DeviceContext? _context;
-    private ID3D11VertexShader? _inkVs;
-    private ID3D11PixelShader? _inkPs;
-    private bool _disposed;
-
-    public bool IsGpuInitialized => _device is not null;
     public Scene3D ActiveScene { get; private set; } = DynamicSceneLoader.LoadPreset("turbofan_engine");
     public string? SelectedNodeId { get; set; }
     public float ExplodeAmount { get; set; }
     public float OrbitYaw { get; set; } = 0.55f;
     public float OrbitPitch { get; set; } = 0.35f;
     public float OrbitDistance { get; set; } = 5.4f;
-
-    public bool TryInitializeGpu()
-    {
-        if (_device is not null) return true;
-        try
-        {
-            D3D11.D3D11CreateDevice(
-                null,
-                DriverType.Hardware,
-                DeviceCreationFlags.BgraSupport,
-                [FeatureLevel.Level_11_0],
-                out _device,
-                out _context);
-
-            var shaderPath = Path.Combine(AppContext.BaseDirectory, "Shaders", "davinci_ink_and_seam.hlsl");
-            if (File.Exists(shaderPath) && _device is not null)
-            {
-                var source = File.ReadAllText(shaderPath);
-                var vsBytes = Compiler.Compile(source, "VSMain", shaderPath, "vs_5_0");
-                var psBytes = Compiler.Compile(source, "PSMain", shaderPath, "ps_5_0");
-                _inkVs = _device.CreateVertexShader(vsBytes.Span);
-                _inkPs = _device.CreatePixelShader(psBytes.Span);
-            }
-            return _device is not null;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 
     public void LoadScene(Scene3D scene)
     {
@@ -98,13 +58,6 @@ public sealed class DaVinciStudioRenderer : IDisposable
         return best;
     }
 
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        _inkPs?.Dispose();
-        _inkVs?.Dispose();
-        _context?.Dispose();
-        _device?.Dispose();
-    }
+    /// <summary>Nothing to release since the unused D3D11 device was removed; kept so callers can still dispose.</summary>
+    public void Dispose() { }
 }

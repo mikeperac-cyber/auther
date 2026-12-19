@@ -32,6 +32,8 @@ public sealed class WasapiAudioService : IAudioService
     private readonly Channel<(string Text, AudioConfig Config, string? ApiKey, long Generation)> _speechQueue =
         Channel.CreateUnbounded<(string, AudioConfig, string?, long)>();
     private readonly CancellationTokenSource _disposeCts = new();
+    // Captured once at construction: _disposeCts.Token must never be read after Dispose() ran.
+    private readonly CancellationToken _disposeToken;
     private readonly Task _queueWorker;
 
     private KokoroWavSynthesizer? _kokoroSynth;
@@ -44,6 +46,7 @@ public sealed class WasapiAudioService : IAudioService
     private WaveFileWriter? _wavWriter;
     private WaveOutEvent? _activeTtsOut;
     private CancellationTokenSource? _currentUtteranceCts;
+    private CancellationTokenSource? _lookaheadCts; // the utterance still being synthesized ahead of playback
     private long _speechGeneration;
 
     public event EventHandler<float>? MicLevelChanged;
@@ -72,7 +75,8 @@ public sealed class WasapiAudioService : IAudioService
         _sapiFallback.Volume = 100;
         SelectBestSapiVoice(null);
 
-        _queueWorker = Task.Run(() => RunSpeechQueueAsync(_disposeCts.Token));
+        _disposeToken = _disposeCts.Token;
+        _queueWorker = Task.Run(() => RunSpeechQueueAsync(_disposeToken));
     }
 
     private void SetEngineStatus(string status)
@@ -112,21 +116,14 @@ public sealed class WasapiAudioService : IAudioService
             if (existingPath is null)
             {
                 SetEngineStatus("Downloading Kokoro-82M Studio Neural voice model (~160 MB, one-time)...");
-                var prevCwd = Environment.CurrentDirectory;
-                try
+                // Same artifact KokoroLoader.DownloadModelAsync fetches, but written to a full path: changing the
+                // process-wide current directory for the duration broke every relative path on other threads.
+                existingPath = Path.Combine(modelsDir, KokoroFp16FileName);
+                await DownloadKokoroModelAsync(existingPath, progress =>
                 {
-                    Environment.CurrentDirectory = modelsDir;
-                    var downloaded = await KokoroLoader.DownloadModelAsync(KModel.float16, progress =>
-                    {
-                        var pct = (int)Math.Clamp(progress * 100f, 0f, 100f);
-                        SetEngineStatus($"Downloading Kokoro-82M Studio Neural... {pct}%");
-                    });
-                    existingPath = Path.IsPathRooted(downloaded) ? downloaded : Path.Combine(modelsDir, downloaded);
-                }
-                finally
-                {
-                    try { Environment.CurrentDirectory = prevCwd; } catch { }
-                }
+                    var pct = (int)Math.Clamp(progress * 100f, 0f, 100f);
+                    SetEngineStatus($"Downloading Kokoro-82M Studio Neural... {pct}%");
+                }, ct);
             }
 
             if (string.IsNullOrWhiteSpace(existingPath) || !File.Exists(existingPath))
@@ -147,6 +144,43 @@ public sealed class WasapiAudioService : IAudioService
         finally
         {
             _kokoroInitGate.Release();
+        }
+    }
+
+    // KokoroLoader (v0.8.5) downloads "kokoro-fp16.onnx" relative to the current directory; the URL and
+    // file name below mirror it exactly so the model cache stays compatible.
+    private const string KokoroFp16Url =
+        "https://github.com/Lyrcaxis/KokoroSharpBinaries/releases/download/v2.0.0/kokoro-fp16.onnx";
+    private const string KokoroFp16FileName = "kokoro-fp16.onnx";
+
+    private static async Task DownloadKokoroModelAsync(string destinationPath, Action<double> onProgress, CancellationToken ct)
+    {
+        using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan }; // a 160 MB download outlives the default 100 s
+        using var resp = await http.GetAsync(KokoroFp16Url, HttpCompletionOption.ResponseHeadersRead, ct);
+        resp.EnsureSuccessStatusCode();
+        await using var source = await resp.Content.ReadAsStreamAsync(ct);
+        var total = resp.Content.Headers.ContentLength ?? 400_000_000L;
+        var tempPath = destinationPath + ".tmp";
+        try
+        {
+            await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                var buffer = new byte[81920];
+                long read = 0;
+                int n;
+                while ((n = await source.ReadAsync(buffer, ct)) > 0)
+                {
+                    await fs.WriteAsync(buffer.AsMemory(0, n), ct);
+                    read += n;
+                    onProgress((double)read / total);
+                }
+            }
+            File.Move(tempPath, destinationPath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tempPath); } catch { }
+            throw;
         }
     }
 
@@ -239,7 +273,16 @@ public sealed class WasapiAudioService : IAudioService
                 var rms = ComputeRms16Bit(e.Buffer, e.BytesRecorded);
                 MicLevelChanged?.Invoke(this, rms);
             };
-            _waveIn.StartRecording();
+            try
+            {
+                _waveIn.StartRecording();
+            }
+            catch
+            {
+                // A missing or busy device must not leave a half-initialised recorder behind.
+                StopRecordingInternal();
+                throw;
+            }
         }
     }
 
@@ -272,8 +315,18 @@ public sealed class WasapiAudioService : IAudioService
             }
         }
 
+        try
+        {
+            // Capture starts before the handler is subscribed: with no microphone the start fails here, so
+            // the handler cannot leak and nothing escapes to the UI — the caller simply gets silence.
+            StartRecording();
+        }
+        catch
+        {
+            return [];
+        }
+
         MicLevelChanged += OnLevel;
-        StartRecording();
         try
         {
             using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
@@ -300,7 +353,7 @@ public sealed class WasapiAudioService : IAudioService
         if (string.IsNullOrWhiteSpace(text)) return;
         StopSpeaking();
         var gen = Interlocked.Read(ref _speechGeneration);
-        await SpeakSingleUtteranceAsync(text.Trim(), config, apiKey, gen, ct);
+        await PlayDequeuedItemAsync(PrepareSpeech((text.Trim(), config, apiKey, gen), ct));
     }
 
     public void StopSpeaking()
@@ -309,11 +362,18 @@ public sealed class WasapiAudioService : IAudioService
         lock (_ttsLock)
         {
             try { _currentUtteranceCts?.Cancel(); } catch { }
+            try { _lookaheadCts?.Cancel(); } catch { }
             try { _sapiFallback.SpeakAsyncCancelAll(); } catch { }
             try { _activeTtsOut?.Stop(); } catch { }
         }
         SpeakingStateChanged?.Invoke(this, false);
     }
+
+    /// <summary>An item taken off the queue with its cancellation source and its (possibly in-flight) synthesis.</summary>
+    private sealed record PreparedSpeech(
+        (string Text, AudioConfig Config, string? ApiKey, long Generation) Item,
+        CancellationTokenSource Cts,
+        Task<SynthesizedAudio?> Synth);
 
     private async Task RunSpeechQueueAsync(CancellationToken ct)
     {
@@ -325,11 +385,11 @@ public sealed class WasapiAudioService : IAudioService
             var current = await pending;
             if (current is null) break;
             pending = ReadAndSynthesizeAsync(ct);
-            await PlayDequeuedItemAsync(current.Value.Item, current.Value.Synth, ct);
+            await PlayDequeuedItemAsync(current);
         }
     }
 
-    private async Task<((string Text, AudioConfig Config, string? ApiKey, long Generation) Item, Task<SynthesizedAudio?> Synth)?> ReadAndSynthesizeAsync(CancellationToken ct)
+    private async Task<PreparedSpeech?> ReadAndSynthesizeAsync(CancellationToken ct)
     {
         (string Text, AudioConfig Config, string? ApiKey, long Generation) item;
         try
@@ -340,24 +400,51 @@ public sealed class WasapiAudioService : IAudioService
         catch (ChannelClosedException) { return null; }
         if (item.Generation != Interlocked.Read(ref _speechGeneration))
             return await ReadAndSynthesizeAsync(ct);
-        var synth = TrySynthesizeBytesAsync(item.Text, item.Config, item.ApiKey, ct);
-        return (item, synth);
+        return PrepareSpeech(item, ct);
     }
 
-    private async Task PlayDequeuedItemAsync(
+    /// <summary>
+    /// Creates the utterance's linked cancellation source and starts synthesis on its token. The source is
+    /// registered before any await, so StopSpeaking() aborts an in-flight cloud TTS request (and its billing)
+    /// instead of letting it complete only to be discarded.
+    /// </summary>
+    private PreparedSpeech PrepareSpeech(
         (string Text, AudioConfig Config, string? ApiKey, long Generation) item,
-        Task<SynthesizedAudio?> synthTask,
         CancellationToken outerCt)
     {
-        if (item.Generation != Interlocked.Read(ref _speechGeneration)) return;
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(outerCt, _disposeToken);
+        lock (_ttsLock)
+        {
+            var prevLookahead = _lookaheadCts;
+            _lookaheadCts = linked;
+            if (!ReferenceEquals(prevLookahead, linked)) { try { prevLookahead?.Cancel(); } catch { } }
+        }
+        return new PreparedSpeech(item, linked,
+            TrySynthesizeBytesAsync(item.Text, item.Config, item.ApiKey, linked.Token));
+    }
 
-        CancellationTokenSource? linked = null;
+    private async Task PlayDequeuedItemAsync(PreparedSpeech prepared)
+    {
+        var (item, linked, synth) = prepared;
+        if (item.Generation != Interlocked.Read(ref _speechGeneration))
+        {
+            // Superseded before playback began: stop paying for its synthesis and release the source.
+            try { linked.Cancel(); } catch { }
+            ObserveFault(synth);
+            lock (_ttsLock)
+            {
+                if (ReferenceEquals(_lookaheadCts, linked)) _lookaheadCts = null;
+            }
+            try { linked.Dispose(); } catch { }
+            return;
+        }
+
         lock (_ttsLock)
         {
             var prev = _currentUtteranceCts;
-            _currentUtteranceCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt, _disposeCts.Token);
-            linked = _currentUtteranceCts;
-            try { prev?.Cancel(); } catch { }
+            _currentUtteranceCts = linked;
+            if (ReferenceEquals(_lookaheadCts, linked)) _lookaheadCts = null;
+            if (!ReferenceEquals(prev, linked)) { try { prev?.Cancel(); } catch { } }
         }
         var ct = linked.Token;
 
@@ -365,7 +452,7 @@ public sealed class WasapiAudioService : IAudioService
         UtteranceStarted?.Invoke(this, item.Text);
         try
         {
-            await PlayOrSpeakAsync(item.Text, item.Config, ct, synthTask);
+            await PlayOrSpeakAsync(item.Text, item.Config, ct, synth);
         }
         catch (OperationCanceledException)
         {
@@ -381,8 +468,10 @@ public sealed class WasapiAudioService : IAudioService
             {
                 if (ReferenceEquals(_currentUtteranceCts, linked))
                     _currentUtteranceCts = null;
+                if (ReferenceEquals(_lookaheadCts, linked))
+                    _lookaheadCts = null;
             }
-            try { linked?.Dispose(); } catch { }
+            try { linked.Dispose(); } catch { }
             if (!_speechQueue.Reader.TryPeek(out var next) || next.Generation != Interlocked.Read(ref _speechGeneration))
                 SpeakingStateChanged?.Invoke(this, false);
         }
@@ -494,47 +583,10 @@ public sealed class WasapiAudioService : IAudioService
         }, ct);
     }
 
-    private async Task SpeakSingleUtteranceAsync(string text, AudioConfig config, string? apiKey, long generation, CancellationToken outerCt)
-    {
-        if (generation != Interlocked.Read(ref _speechGeneration)) return;
-
-        CancellationTokenSource? linked = null;
-        lock (_ttsLock)
-        {
-            var prev = _currentUtteranceCts;
-            _currentUtteranceCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt, _disposeCts.Token);
-            linked = _currentUtteranceCts;
-            try { prev?.Cancel(); } catch { }
-        }
-        var ct = linked.Token;
-
-        SpeakingStateChanged?.Invoke(this, true);
-        UtteranceStarted?.Invoke(this, text);
-        try
-        {
-            await PlayOrSpeakAsync(text, config, ct,
-                TrySynthesizeBytesAsync(text, config, apiKey, ct));
-        }
-        catch (OperationCanceledException)
-        {
-            // Cleanly interrupted by StopSpeaking(), Esc, or a newer SpeakAsync call — never throw 0x800704C7 into WinUI async void!
-        }
-        catch
-        {
-            // Never allow transient audio device errors to crash the desktop host
-        }
-        finally
-        {
-            lock (_ttsLock)
-            {
-                if (ReferenceEquals(_currentUtteranceCts, linked))
-                    _currentUtteranceCts = null;
-            }
-            try { linked?.Dispose(); } catch { }
-            if (!_speechQueue.Reader.TryPeek(out var next) || next.Generation != Interlocked.Read(ref _speechGeneration))
-                SpeakingStateChanged?.Invoke(this, false);
-        }
-    }
+    /// <summary>A synthesis nobody will play must not leave a faulted task for the finalizer thread to observe.</summary>
+    private static void ObserveFault(Task task) =>
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     private async Task<SynthesizedAudio?> TryFetchKokoroAsync(string text, AudioConfig config, CancellationToken ct)
     {
@@ -548,7 +600,7 @@ public sealed class WasapiAudioService : IAudioService
                     await WarmupLocalNeuralAsync(ct);
                 else
                 {
-                    _ = Task.Run(() => WarmupLocalNeuralAsync(_disposeCts.Token));
+                    _ = Task.Run(() => WarmupLocalNeuralAsync(_disposeToken));
                     return null;
                 }
             }
@@ -693,6 +745,14 @@ public sealed class WasapiAudioService : IAudioService
             var audioUrl = urlEl.GetString();
             if (string.IsNullOrWhiteSpace(audioUrl)) return null;
 
+            // Follow the audio link only when it is an absolute https URL on the configured TTS site
+            // (same host, or a sibling under the same registered domain such as *.aliyuncs.com):
+            // a response must never turn the client into a fetcher of arbitrary URLs.
+            if (!Uri.TryCreate(audioUrl, UriKind.Absolute, out var audioUri) ||
+                audioUri.Scheme != Uri.UriSchemeHttps ||
+                !IsSameSite(audioUri.Host, baseUri.Host))
+                return null;
+
             using var audioResp = await _http.GetAsync(audioUrl, ct);
             if (!audioResp.IsSuccessStatusCode) return null;
             var mp3Bytes = await audioResp.Content.ReadAsByteArrayAsync(ct);
@@ -702,6 +762,14 @@ public sealed class WasapiAudioService : IAudioService
         {
             return null;
         }
+    }
+
+    /// <summary>Same host, or both hosts under the same last two labels (dashscope.aliyuncs.com vs. *.aliyuncs.com).</summary>
+    private static bool IsSameSite(string host, string configuredHost)
+    {
+        if (string.Equals(host, configuredHost, StringComparison.OrdinalIgnoreCase)) return true;
+        static string Suffix(string h) => string.Join('.', h.Split('.').TakeLast(2));
+        return string.Equals(Suffix(host), Suffix(configuredHost), StringComparison.OrdinalIgnoreCase);
     }
 
     private string? _edgeTtsExe;
@@ -763,19 +831,26 @@ public sealed class WasapiAudioService : IAudioService
             var voice = string.IsNullOrWhiteSpace(config.EdgeVoiceId) ? "en-US-AvaNeural" : config.EdgeVoiceId.Trim();
             var ratePct = (int)Math.Round((Math.Clamp(config.SpeechRate, 0.75, 1.45) - 1.0) * 100);
             var rateArg = ratePct >= 0 ? $"+{ratePct}%" : $"{ratePct}%";
-            var args = cmd.StartsWith("python:", StringComparison.Ordinal)
-                ? $"-m edge_tts --file \"{inFile}\" --write-media \"{outFile}\" --voice {voice} --rate={rateArg}"
-                : $"edge-tts --file \"{inFile}\" --write-media \"{outFile}\" --voice {voice} --rate={rateArg}";
-            var fileName = cmd.StartsWith("python:", StringComparison.Ordinal) ? "python" : cmd;
-            var psi = new ProcessStartInfo(fileName, args)
+            var isPython = cmd.StartsWith("python:", StringComparison.Ordinal);
+            var fileName = isPython ? "python" : cmd;
+            var psi = new ProcessStartInfo(fileName)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            // ArgumentList quotes each argument (temp paths may contain spaces). The former hand-joined
+            // string also passed "edge-tts" as an argument to the edge-tts executable itself.
+            if (isPython) { psi.ArgumentList.Add("-m"); psi.ArgumentList.Add("edge_tts"); }
+            else if (fileName == "uvx") psi.ArgumentList.Add("edge-tts");
+            foreach (var arg in new[] { "--file", inFile, "--write-media", outFile, "--voice", voice, $"--rate={rateArg}" })
+                psi.ArgumentList.Add(arg);
             using var proc = Process.Start(psi);
             if (proc is null) return null;
+            // Drain both pipes: once one fills up, the child blocks on its next write until the timeout.
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
             try
@@ -787,6 +862,7 @@ public sealed class WasapiAudioService : IAudioService
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
+            await Task.WhenAll(stdout, stderr);
             if (proc.ExitCode != 0 || !File.Exists(outFile)) return null;
             var mp3 = await File.ReadAllBytesAsync(outFile, ct);
             return mp3.Length == 0 ? null : new SynthesizedAudio(mp3, IsMp3: true);
@@ -942,8 +1018,6 @@ public sealed class WasapiAudioService : IAudioService
         try
         {
             _waveIn.StopRecording();
-            _waveIn.Dispose();
-            _waveIn = null;
             _wavWriter?.Flush();
             _wavWriter?.Dispose();
             _wavWriter = null;
@@ -953,6 +1027,17 @@ public sealed class WasapiAudioService : IAudioService
             return bytes;
         }
         catch { return []; }
+        finally
+        {
+            // Release the whole capture chain even when the device vanished mid-recording and a step threw
+            // (the WaveIn is disposed last so a final buffer still lands on a live writer).
+            try { _waveIn?.Dispose(); } catch { }
+            try { _wavWriter?.Dispose(); } catch { }
+            try { _pcmStream?.Dispose(); } catch { }
+            _waveIn = null;
+            _wavWriter = null;
+            _pcmStream = null;
+        }
     }
 
     private static float ComputeRms16Bit(byte[] buffer, int bytesRecorded)

@@ -22,6 +22,9 @@ public sealed record SafetyEvaluation(
 /// </summary>
 public sealed class SafetyPolicyEngine
 {
+    /// <summary>Directories Voice Auto may create files in (defaults to Auther's job workspaces); anything else needs approval.</summary>
+    public IReadOnlyList<string> AllowedWriteRoots { get; set; } = [SafetyPath.DefaultJobsRoot];
+
     public SafetyEvaluation Evaluate(
         SafetyMode mode,
         ToolCallRequest request,
@@ -54,6 +57,28 @@ public sealed class SafetyPolicyEngine
                 $"Confirm Every mode requires approval before executing '{tool}'.",
                 isFileWrite || isShortcut,
                 false);
+
+        // Fail closed: a tool that is neither read-only nor explicitly trusted in Voice Auto needs
+        // approval, so a newly added tool is never auto-allowed by omission.
+        if (!CanonicalTools.VoiceAutoTools.Contains(tool))
+        {
+            return new SafetyEvaluation(
+                SafetyGateOutcome.RequireApproval,
+                $"'{tool}' is not an auto-approved tool in Voice Auto mode.",
+                false,
+                false);
+        }
+
+        // Screen text is untrusted input; a prompt injection must not be able to create files
+        // anywhere on disk (e.g. the Startup folder) without the user's approval.
+        if (isFileWrite && !SafetyPath.IsInsideAnyRoot(ProjectDirOf(request.ArgumentsJson), AllowedWriteRoots))
+        {
+            return new SafetyEvaluation(
+                SafetyGateOutcome.RequireApproval,
+                "Creating files outside Auther's job workspaces requires approval.",
+                true,
+                false);
+        }
 
         // VoiceAuto: allow immediate OS actions, but gate destructive file overwrites
         if (isFileWrite && WouldOverwriteExistingFile(request.ArgumentsJson))
@@ -169,5 +194,18 @@ public sealed class SafetyPolicyEngine
         }
         catch { }
         return false;
+    }
+
+    /// <summary>project_dir of a create_files_or_code call (empty when absent or unparsable, which then fails the containment check).</summary>
+    internal static string ProjectDirOf(string argsJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(argsJson) ? "{}" : argsJson);
+            return doc.RootElement.TryGetProperty("project_dir", out var d) && d.ValueKind == JsonValueKind.String
+                ? d.GetString() ?? string.Empty
+                : string.Empty;
+        }
+        catch { return string.Empty; }
     }
 }

@@ -38,6 +38,8 @@ public sealed class AutonomousJobRunner
     private readonly OneBrainSession _oneBrain;
 
     public event EventHandler<AgentJobSnapshot>? JobUpdated;
+    /// <summary>Raised after a pending approval row is claimed, so every surface (notch card, Work Shelf) can clear it.</summary>
+    public event EventHandler<string>? ApprovalResolved;
 
     public AutonomousJobRunner(
         AutherDatabase db,
@@ -131,7 +133,17 @@ public sealed class AutonomousJobRunner
         var citations = new List<AgentCitation>();
         var finalReply = new StringBuilder();
 
-        return await RunAgentRoundsAsync(job, workspace, profile, messages, citations, finalReply, safetyMode, 0, ct);
+        // Only in-band LLM errors are handled inside the loop; anything else (timeout, I/O, a throwing
+        // tool) must still land the job in a terminal state or it lingers as a Running zombie that
+        // counts toward the active-job limit forever.
+        try
+        {
+            return await RunAgentRoundsAsync(job, workspace, profile, messages, citations, finalReply, safetyMode, 0, ct);
+        }
+        catch (Exception ex)
+        {
+            return FailJob(job, workspace, ex, ct);
+        }
     }
 
     /// <summary>
@@ -312,7 +324,11 @@ public sealed class AutonomousJobRunner
         var pending = _db.LoadPendingApprovals().FirstOrDefault(a => a.Id == decision.ApprovalId);
         if (pending is null) return null;
 
-        _db.DeletePendingApproval(pending.Id);
+        // Exactly one approving surface may win: a second click (notch + Work Shelf) deletes 0 rows
+        // and must not execute the approved tool a second time.
+        if (_db.DeletePendingApproval(pending.Id) != 1)
+            return pending.JobId is null ? null : _db.LoadJobs().FirstOrDefault(j => j.JobId == pending.JobId);
+        try { ApprovalResolved?.Invoke(this, pending.Id); } catch { }
         var job = pending.JobId is not null
             ? _db.LoadJobs().FirstOrDefault(j => j.JobId == pending.JobId)
             : null;
@@ -332,6 +348,13 @@ public sealed class AutonomousJobRunner
                 _workspaces.AppendReport(job.WorkspacePath, job.Summary);
                 PersistAndNotify(job);
             }
+            else
+            {
+                // Live voice/typed turn: let the model see the refusal and answer instead of ending silently.
+                await _oneBrain.ResumeAfterApprovalAsync(pending,
+                    new ToolExecutionResult(pending.Id, pending.ToolName, false,
+                        "The user declined this action. Do not retry it; ask how they would like to proceed."), ct);
+            }
             return job;
         }
 
@@ -342,15 +365,32 @@ public sealed class AutonomousJobRunner
         // Full agent-loop resume when a conversation checkpoint was persisted.
         var state = TryDeserializeState(job?.ConversationStateJson);
         if (job is not null && state is not null)
-            return await ResumeJobFromCheckpointAsync(job, state, pending, args, safetyMode, ct);
+        {
+            try
+            {
+                return await ResumeJobFromCheckpointAsync(job, state, pending, args, safetyMode, ct);
+            }
+            catch (Exception ex)
+            {
+                return FailJob(LatestJob(job), job.WorkspacePath, ex, ct);
+            }
+        }
 
         // Legacy path for jobs suspended before checkpoints existed: run just the approved tool.
-        var res = await _tools.ExecuteAsync(
-            new ToolCallRequest(pending.Id, pending.ToolName, args, "approval_resume"),
-            safetyMode,
-            preApproved: true,
-            jobId: pending.JobId,
-            ct: ct);
+        if (job is null)
+        {
+            // A live turn's approval row is only valid while that exact turn is still paused. A superseded
+            // or mismatched row must never execute its tool against a newer turn's state.
+            if (!_oneBrain.IsApprovalPendingFor(pending.Id))
+                return null;
+            // Live voice/typed turn: the approved tool runs once, then OneBrain continues the ReAct loop
+            // (the approved result goes back to the model, which can answer or call further tools).
+            var voiceRes = await ExecuteApprovedToolAsync(pending, args, safetyMode, ct);
+            await _oneBrain.ResumeAfterApprovalAsync(pending, voiceRes, ct);
+            return null;
+        }
+
+        var res = await ExecuteApprovedToolAsync(pending, args, safetyMode, ct);
 
         if (job is not null)
         {
@@ -418,12 +458,7 @@ public sealed class AutonomousJobRunner
         var finalReply = new StringBuilder(state.FinalReply);
 
         // Execute the approved tool, then drain any calls that were queued behind it.
-        var approvedResult = await _tools.ExecuteAsync(
-            new ToolCallRequest(pending.Id, pending.ToolName, args, "approval_resume"),
-            safetyMode,
-            preApproved: true,
-            jobId: job.JobId,
-            ct: ct);
+        var approvedResult = await ExecuteApprovedToolAsync(pending, args, safetyMode, ct);
         citations.Add(new AgentCitation(pending.ToolName, approvedResult.Output));
         messages.Add(new ChatMessage("system",
             $"[Tool {pending.ToolName} ({(approvedResult.Success ? "OK" : "ERR")})]: {approvedResult.Output}"));
@@ -460,6 +495,62 @@ public sealed class AutonomousJobRunner
         if (string.IsNullOrWhiteSpace(json)) return null;
         try { return JsonSerializer.Deserialize<JobConversationState>(json); }
         catch { return null; }
+    }
+
+    /// <summary>Runs one user-approved tool; an exception becomes a failed result so the job still reaches a terminal state.</summary>
+    private async Task<ToolExecutionResult> ExecuteApprovedToolAsync(
+        ApprovalRequest pending,
+        string args,
+        SafetyMode safetyMode,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await _tools.ExecuteAsync(
+                new ToolCallRequest(pending.Id, pending.ToolName, args, "approval_resume"),
+                safetyMode,
+                preApproved: true,
+                jobId: pending.JobId,
+                ct: ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(pending.Id, pending.ToolName, false, $"Approved tool failed: {ex.Message}");
+        }
+    }
+
+    private AgentJobSnapshot LatestJob(AgentJobSnapshot job) =>
+        _db.LoadJobs().FirstOrDefault(j => j.JobId == job.JobId) ?? job;
+
+    /// <summary>Terminal state for a job whose loop escaped with an exception (timeout, I/O error, throwing tool).</summary>
+    private AgentJobSnapshot FailJob(AgentJobSnapshot job, string workspace, Exception ex, CancellationToken ct)
+    {
+        var aborted = ex is OperationCanceledException;
+        var cancelled = aborted && ct.IsCancellationRequested;
+        job = job with
+        {
+            Status = cancelled ? AgentJobStatus.Cancelled : AgentJobStatus.Failed,
+            Summary = cancelled
+                ? "Cancelled."
+                : aborted
+                    ? "The model request timed out or was aborted before the job finished."
+                    : $"Job failed: {ex.Message}",
+            PendingApprovalId = null,
+            ConversationStateJson = null,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        try { _workspaces.AppendReport(workspace, job.Summary); } catch { }
+        PersistAndNotify(job);
+        return job;
+    }
+
+    /// <summary>Startup sweep: a crash or forced kill can leave jobs persisted as Running, where they would count toward the active-job limit forever.</summary>
+    public int MarkInterruptedJobsAsFailed()
+    {
+        var stale = _db.FailJobsInStatus(AgentJobStatus.Running, "Interrupted by an app restart before it completed.");
+        foreach (var job in stale) JobUpdated?.Invoke(this, job);
+        return stale.Count;
     }
 
     private static List<AgentPlanStep>? TryParsePlanSteps(string argumentsJson)

@@ -203,6 +203,12 @@ public sealed class ContractsAndPlatformTests
     [Fact]
     public async Task WasapiAudioService_InterruptingSpeakNeverThrowsOperationCanceled()
     {
+        // Live hardware test: needs a real audio endpoint. Skip (by returning) on CI boxes without one,
+        // or when AUTHER_SKIP_LIVE_AUDIO=1, so the suite stays runnable anywhere.
+        if (Environment.GetEnvironmentVariable("AUTHER_SKIP_LIVE_AUDIO") == "1") return;
+        try { if (NAudio.Wave.WaveOut.DeviceCount == 0) return; }
+        catch { return; }
+
         using var audio = new WasapiAudioService();
         var cfg = new AudioConfig { TtsBackend = TtsBackend.WindowsSpeech };
         using var cts = new CancellationTokenSource();
@@ -249,6 +255,7 @@ public sealed class ContractsAndPlatformTests
     [Fact]
     public async Task LocalWhisperSttService_TranscribesRealSpeechAccuratelyAndFast()
     {
+        // Live engine test: only runs where the Whisper model has been downloaded; otherwise it is a no-op.
         var modelPath = Path.Combine(LocalWhisperSttService.GetModelsDir(), "ggml-base.en-q5_1.bin");
         if (!File.Exists(modelPath)) return;
 

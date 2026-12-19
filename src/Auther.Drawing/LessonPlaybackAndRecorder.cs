@@ -37,7 +37,7 @@ public sealed class LessonPlaybackEngine
 /// Composite lesson recorder capturing live desktop frames + overlay metadata + mic audio
 /// into a session directory ready for Media Foundation MP4 export.
 /// </summary>
-public sealed class Mp4LessonRecorder : IDisposable
+public sealed class Mp4LessonRecorder : IDisposable, IAsyncDisposable
 {
     private readonly IScreenCaptureService _capture;
     private readonly IAudioService _audio;
@@ -81,7 +81,9 @@ public sealed class Mp4LessonRecorder : IDisposable
                 }
                 catch (OperationCanceledException) { break; }
                 catch { }
-                await Task.Delay(intervalMs, token).ConfigureAwait(false);
+                // Cancelled delays are handled here instead of faulting the loop, and capture errors still pace the loop.
+                try { await Task.Delay(intervalMs, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
         }, token);
 
@@ -107,8 +109,38 @@ public sealed class Mp4LessonRecorder : IDisposable
         return dir;
     }
 
+    /// <summary>
+    /// Cancels the capture loop and releases the microphone. A still-running loop cannot be awaited
+    /// synchronously, so it is observed and the CTS released once it has exited; use DisposeAsync to await it.
+    /// </summary>
     public void Dispose()
     {
-        try { _cts?.Cancel(); _cts?.Dispose(); } catch { }
+        var (cts, loop) = StopAudioAndDetach();
+        if (cts is null) return;
+        if (loop is null) { cts.Dispose(); return; }
+        _ = loop.ContinueWith(
+            t => { _ = t.Exception; cts.Dispose(); },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>Stops the recording and awaits the capture loop's exit before releasing the CTS.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        var (cts, loop) = StopAudioAndDetach();
+        if (cts is null) return;
+        if (loop is not null) { try { await loop; } catch { } }
+        cts.Dispose();
+    }
+
+    private (CancellationTokenSource? Cts, Task? Loop) StopAudioAndDetach()
+    {
+        var cts = _cts;
+        var loop = _captureLoop;
+        _cts = null;
+        _captureLoop = null;
+        if (cts is null) return (null, null);
+        try { cts.Cancel(); } catch { }
+        try { _audio.StopRecordingWav(); } catch { }
+        return (cts, loop);
     }
 }

@@ -11,7 +11,12 @@ public sealed record AppIntegrationDefinition(
     string DefaultEndpoint,
     string AccentHex,
     string BadgeText,
-    IReadOnlyList<string> Capabilities);
+    IReadOnlyList<string> Capabilities,
+    IReadOnlyList<string>? Args = null) // stdio command arguments when the entry runs a local MCP server
+{
+    /// <summary>Only HTTP and stdio entries can become MCP servers; "native" and "browser" entries are driven by Auther itself.</summary>
+    public bool SupportsMcp => Transport is "http" or "stdio";
+}
 
 /// <summary>
 /// Curated catalog of 120+ apps & services ready for one-click MCP / OAuth / Chrome Bridge / Native automation
@@ -55,14 +60,30 @@ public static class IntegrationCatalog
         return items.ToList();
     }
 
-    public static McpServerConfig ToMcpServerConfig(AppIntegrationDefinition def) => new(
-        Id: def.Id,
-        Name: def.Name,
-        Transport: def.Transport is "stdio" or "http" ? def.Transport : "http",
-        EndpointOrCommand: def.DefaultEndpoint,
-        Args: def.Transport == "stdio" ? ["-y", $"@modelcontextprotocol/server-{def.Id}"] : [],
-        Env: new Dictionary<string, string>(),
-        Enabled: true);
+    /// <summary>
+    /// One-click MCP config for a catalog entry. Entries that are not MCP transports (native apps,
+    /// Chrome Bridge sites) are reported as unsupported instead of being turned into bogus HTTP servers.
+    /// </summary>
+    public static McpServerConfig ToMcpServerConfig(AppIntegrationDefinition def)
+    {
+        if (!def.SupportsMcp)
+            throw new NotSupportedException($"'{def.Name}' is driven through {def.Transport} automation and cannot be added as an MCP server.");
+        return new McpServerConfig(
+            Id: def.Id,
+            Name: def.Name,
+            Transport: def.Transport,
+            EndpointOrCommand: def.DefaultEndpoint,
+            Args: McpArgs(def),
+            Env: new Dictionary<string, string>(),
+            Enabled: true);
+    }
+
+    private static IReadOnlyList<string> McpArgs(AppIntegrationDefinition def)
+    {
+        if (def.Transport != "stdio") return [];
+        if (def.Args is { Count: > 0 } args) return args;
+        return ["-y", $"@modelcontextprotocol/server-{def.Id}"];
+    }
 
     private static IReadOnlyList<AppIntegrationDefinition> BuildCatalog() =>
     [
@@ -105,7 +126,7 @@ public static class IntegrationCatalog
         App("supabase", "Supabase", "Developer & DevOps", "SQL execution, migrations, auth, and edge functions.", "http", "https://mcp.supabase.com", "#3ECF8E", "SB", ["execute_sql", "list_tables", "deploy_fn"]),
         App("firebase", "Firebase", "Developer & DevOps", "Firestore, Auth, Hosting, and Crashlytics.", "stdio", "npx", "#FFCA28", "FB", ["query_firestore", "deploy"]),
         App("neon", "Neon Postgres", "Developer & DevOps", "Serverless Postgres branching and SQL queries.", "http", "https://mcp.neon.tech", "#00E599", "NE", ["run_sql", "create_branch"]),
-        App("docker", "Docker Desktop", "Developer & DevOps", "Manage containers, images, logs, and Compose.", "stdio", "docker", "#2496ED", "DK", ["ps", "logs", "restart"]),
+        App("docker", "Docker Desktop", "Developer & DevOps", "Manage containers, images, logs, and Compose.", "stdio", "docker", "#2496ED", "DK", ["ps", "logs", "restart"], ["run", "-i", "--rm", "mcp/docker"]),
         App("sentry", "Sentry", "Developer & DevOps", "Triage exceptions, stack traces, and releases.", "http", "https://mcp.sentry.dev", "#6C5FC7", "SN", ["list_issues", "resolve_issue"]),
         App("datadog", "Datadog", "Developer & DevOps", "Query metrics, APM traces, logs, and monitors.", "http", "https://mcp.datadoghq.com", "#632CA6", "DD", ["query_logs", "get_monitors"]),
         App("postman", "Postman", "Developer & DevOps", "Run collections, inspect APIs, and sync specs.", "http", "https://mcp.postman.com", "#FF6C37", "PM", ["run_collection", "get_spec"]),
@@ -219,6 +240,7 @@ public static class IntegrationCatalog
 
     private static AppIntegrationDefinition App(
         string id, string name, string category, string desc,
-        string transport, string endpoint, string accent, string badge, IReadOnlyList<string> caps) =>
-        new(id, name, category, desc, transport, endpoint, accent, badge, caps);
+        string transport, string endpoint, string accent, string badge, IReadOnlyList<string> caps,
+        IReadOnlyList<string>? args = null) =>
+        new(id, name, category, desc, transport, endpoint, accent, badge, caps, args);
 }

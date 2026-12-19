@@ -276,8 +276,13 @@ public sealed partial class VoiceSection : UserControl
         var cfg = _app.OneBrain.AudioConfig;
         if (cfg.TtsBackend == TtsBackend.ElevenLabs)
         {
-            if (!string.IsNullOrWhiteSpace(ElevenLabsKeyBox.Password))
+            var keyEntered = !string.IsNullOrWhiteSpace(ElevenLabsKeyBox.Password);
+            if (keyEntered)
+            {
                 _app.Secrets.SaveSecret("audio:elevenlabs", ElevenLabsKeyBox.Password.Trim());
+                // The key now lives only in Credential Manager; keep it out of the visual tree too.
+                ElevenLabsKeyBox.Password = string.Empty;
+            }
 
             var model = (ElevenLabsModelCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "eleven_flash_v2_5";
             var customId = ElevenLabsCustomVoiceBox.Text.Trim();
@@ -287,12 +292,18 @@ public sealed partial class VoiceSection : UserControl
                 ElevenLabsVoiceId = string.IsNullOrWhiteSpace(customId) ? cfg.ElevenLabsVoiceId : customId
             };
             _app.SaveAudioConfig(cfg);
-            ElevenLabsStatusText.Text = "Saved ElevenLabs settings securely to Credential Manager.";
+            ElevenLabsStatusText.Text = keyEntered
+                ? "Saved ElevenLabs settings and API key securely to Credential Manager."
+                : "Saved ElevenLabs settings securely.";
         }
         else if (cfg.TtsBackend == TtsBackend.OpenAiCompatible)
         {
-            if (!string.IsNullOrWhiteSpace(OpenAiTtsKeyBox.Password))
+            var keyEntered = !string.IsNullOrWhiteSpace(OpenAiTtsKeyBox.Password);
+            if (keyEntered)
+            {
                 _app.Secrets.SaveSecret("audio:tts", OpenAiTtsKeyBox.Password.Trim());
+                OpenAiTtsKeyBox.Password = string.Empty;
+            }
 
             cfg = cfg with
             {
@@ -302,7 +313,7 @@ public sealed partial class VoiceSection : UserControl
                 VoiceStylePrompt = VoiceStyleBox.Text.Trim()
             };
             _app.SaveAudioConfig(cfg);
-            OpenAiTtsStatusText.Text = "Saved endpoint & API key securely.";
+            OpenAiTtsStatusText.Text = keyEntered ? "Saved endpoint & API key securely." : "Saved endpoint settings securely.";
         }
         RenderVoiceStudioUi();
     }

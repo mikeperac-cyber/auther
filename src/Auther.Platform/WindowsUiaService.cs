@@ -13,7 +13,7 @@ namespace Auther.Platform;
 /// Lightweight Win32 foreground inspector and child-control enumerator providing
 /// normalized 0–1000 interactive bounds for UIA snapping and guided step verification.
 /// </summary>
-public sealed class WindowsUiaService : IUiaService
+public sealed class WindowsUiaService : IUiaService, IDisposable
 {
     // UIA scans cross the COM boundary per element and cost tens-to-hundreds of ms; tool calls
     // within one agent turn re-request the same foreground window's controls repeatedly.
@@ -37,6 +37,18 @@ public sealed class WindowsUiaService : IUiaService
                     _automation ??= new UIA3Automation();
             }
             return _automation;
+        }
+    }
+
+    /// <summary>Releases the UIA3 COM plumbing this service created. FlaUI elements expose no Dispose in 5.0;
+    /// they are plain RCWs and are collected with the automation object.</summary>
+    public void Dispose()
+    {
+        lock (_controlsLock)
+        {
+            _controlsCache = null;
+            _automation?.Dispose();
+            _automation = null;
         }
     }
 
@@ -203,10 +215,15 @@ public sealed class WindowsUiaService : IUiaService
         if (!GetGUIThreadInfo(threadId, ref info) || info.hwndFocus == nint.Zero)
             return null;
 
-        var len = SendMessage(info.hwndFocus, 0x000E /* WM_GETTEXTLENGTH */, nint.Zero, nint.Zero).ToInt32();
+        // A synchronous SendMessage to a hung window blocks the caller forever; give up after a bounded wait.
+        const uint wmGetTextLength = 0x000E, wmGetText = 0x000D, smtoAbortIfHung = 0x0002, timeoutMs = 2000;
+        if (SendMessageTimeout(info.hwndFocus, wmGetTextLength, nint.Zero, nint.Zero, smtoAbortIfHung, timeoutMs, out var lenResult) == nint.Zero)
+            return null;
+        var len = lenResult.ToInt32();
         if (len <= 0 || len > 8192) return null;
         var sb = new StringBuilder(len + 1);
-        SendMessage(info.hwndFocus, 0x000D /* WM_GETTEXT */, new nint(sb.Capacity), sb);
+        if (SendMessageTimeout(info.hwndFocus, wmGetText, new nint(sb.Capacity), sb, smtoAbortIfHung, timeoutMs, out _) == nint.Zero)
+            return null;
         return sb.ToString();
     }
 
@@ -294,6 +311,8 @@ public sealed class WindowsUiaService : IUiaService
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint hWnd);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hWnd, out Win32WindowHelper.RECT lpRect);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint SendMessage(nint hWnd, uint msg, nint wParam, nint lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint SendMessage(nint hWnd, uint msg, nint wParam, StringBuilder lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint SendMessageTimeout(nint hWnd, uint msg, nint wParam, nint lParam, uint fuFlags, uint uTimeout, out nint lpdwResult);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint SendMessageTimeout(nint hWnd, uint msg, nint wParam, StringBuilder lParam, uint fuFlags, uint uTimeout, out nint lpdwResult);
 }

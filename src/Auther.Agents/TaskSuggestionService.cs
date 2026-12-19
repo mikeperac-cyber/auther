@@ -12,6 +12,7 @@ public sealed class TaskSuggestionService(UniversalLlmRouter llm, AutherDatabase
 {
     private const string FailureKey = "suggestions:lastFailure";
     private const string DismissedKey = "suggestions:dismissed";
+    private readonly SemaphoreSlim _generateGate = new(1, 1);
 
     public static IReadOnlyList<TaskSuggestion> Parse(string modelText)
     {
@@ -49,11 +50,20 @@ public sealed class TaskSuggestionService(UniversalLlmRouter llm, AutherDatabase
 
     public async Task<IReadOnlyList<TaskSuggestion>> GetTodayAsync(ProviderProfile profile, bool enabled, CancellationToken ct = default)
     {
+        // Single-flight: concurrent callers wait for the in-flight generation and then read the result it
+        // cached instead of each sending their own LLM request.
+        await _generateGate.WaitAsync(ct);
+        try { return await GetTodayCoreAsync(profile, enabled, ct); }
+        finally { _generateGate.Release(); }
+    }
+
+    private async Task<IReadOnlyList<TaskSuggestion>> GetTodayCoreAsync(ProviderProfile profile, bool enabled, CancellationToken ct)
+    {
         var now = DateTimeOffset.Now;
         var today = DateOnly.FromDateTime(now.LocalDateTime);
         var cacheKey = $"suggestions:{today:yyyy-MM-dd}";
-        var mem = db.LoadAllMemory();
         if (!enabled) return [];
+        var mem = db.LoadAllMemory();
         if (mem.TryGetValue(cacheKey, out var cached))
             return WithoutDismissed(Deserialize<List<TaskSuggestion>>(cached) ?? [], mem);
 

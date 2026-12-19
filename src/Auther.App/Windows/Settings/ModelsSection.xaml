@@ -42,6 +42,7 @@
                 <TextBox x:Name="BaseUrlBox" Header="Base URL" PlaceholderText="http://localhost:11434/v1" />
                 <TextBox x:Name="ModelIdBox" Header="Model ID" PlaceholderText="qwen3.5:4b, gemma4:e2b, qwen2.5vl:7b, gpt-4.1" />
                 <PasswordBox x:Name="ApiKeyBox" Header="API Key (Windows Credential Manager)" />
+                <TextBox x:Name="CustomHeadersBox" Header="Custom Headers (one per line: Name: Value — key/token/auth values are kept in Credential Manager)" PlaceholderText="X-Title: Auther" AcceptsReturn="True" TextWrapping="Wrap" Height="72" />
                 <Button Content="Save &amp; Activate Profile" Style="{StaticResource IceGelPillButtonStyle}" Click="OnSaveProfileClicked" Margin="0,4,0,0" />
             </StackPanel>
         </Border>

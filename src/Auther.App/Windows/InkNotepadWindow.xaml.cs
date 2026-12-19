@@ -99,7 +99,7 @@ public sealed partial class InkNotepadWindow : Window
     {
         if (_revealFull is null || _revealFrame >= _revealSteps.Count) { FinishReveal(); return; }
         EditorBox.Text = _revealFull[..(_revealBase.Length + _revealSteps[_revealFrame++])];
-        EditorBox.SelectionStart = EditorBox.Text.Length;
+        EditorBox.SelectionStart = (EditorBox.Text ?? string.Empty).Length;
         if (_revealFrame >= _revealSteps.Count) FinishReveal();
     }
 
@@ -142,7 +142,7 @@ public sealed partial class InkNotepadWindow : Window
         else
             EditorBox.Text = full;
 
-        EditorBox.SelectionStart = EditorBox.Text.Length;
+        EditorBox.SelectionStart = (EditorBox.Text ?? string.Empty).Length;
         EditorBox.SelectionLength = 0;
         // TextChanged doesn't fire for text set before the window loads, so refresh the count here
         // (from the full note, even while it is still being written out).
@@ -271,15 +271,22 @@ public sealed partial class InkNotepadWindow : Window
     private void OnSaveMarkdownClicked(object sender, RoutedEventArgs e)
     {
         FinishReveal();
-        var notesDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "Auther Notes");
-        Directory.CreateDirectory(notesDir);
-        var safe = string.Concat((NoteTitleText.Text ?? "Note").Where(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_')).Trim();
-        if (string.IsNullOrWhiteSpace(safe)) safe = "AutherNote";
-        var path = Path.Combine(notesDir, $"{safe}-{DateTime.Now:yyyyMMdd-HHmmss}.md");
-        File.WriteAllText(path, $"# {NoteTitleText.Text}\n\n{EditorBox.Text}");
-        StatusLineText.Text = $"Saved to {path}";
+        try
+        {
+            var notesDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "Auther Notes");
+            Directory.CreateDirectory(notesDir);
+            var safe = string.Concat((NoteTitleText.Text ?? "Note").Where(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_')).Trim();
+            if (string.IsNullOrWhiteSpace(safe)) safe = "AutherNote";
+            var path = Path.Combine(notesDir, $"{safe}-{DateTime.Now:yyyyMMdd-HHmmss}.md");
+            File.WriteAllText(path, $"# {NoteTitleText.Text}\n\n{EditorBox.Text}");
+            StatusLineText.Text = $"Saved to {path}";
+        }
+        catch (Exception ex)
+        {
+            StatusLineText.Text = $"Could not save note: {ex.Message}";
+        }
     }
 
     private void OnCloseClicked(object sender, RoutedEventArgs e)

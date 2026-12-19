@@ -81,8 +81,12 @@ public sealed partial class MicrophoneSection : UserControl
 
     private void OnSaveSttConfigClicked(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrWhiteSpace(SttApiKeyBox.Password))
+        var keyEntered = !string.IsNullOrWhiteSpace(SttApiKeyBox.Password);
+        if (keyEntered)
+        {
             _app.Secrets.SaveSecret("audio:stt", SttApiKeyBox.Password.Trim());
+            SttApiKeyBox.Password = string.Empty;
+        }
 
         _app.SaveAudioConfig(_app.OneBrain.AudioConfig with
         {
@@ -90,7 +94,7 @@ public sealed partial class MicrophoneSection : UserControl
             SttModel = string.IsNullOrWhiteSpace(SttModelBox.Text) ? "whisper-1" : SttModelBox.Text.Trim(),
             PreferLocalWhisperStt = PreferLocalWhisperToggle.IsOn
         });
-        SttSaveStatusText.Text = "Saved STT configuration securely.";
+        SttSaveStatusText.Text = keyEntered ? "Saved STT configuration and API key securely." : "Saved STT configuration securely.";
     }
 
     private async void OnTestTranscribeClicked(object sender, RoutedEventArgs e)
@@ -100,11 +104,12 @@ public sealed partial class MicrophoneSection : UserControl
             StopMicTest();
             TestTranscribeButton.IsEnabled = false;
             TranscribeTestResultText.Text = "Listening for 3 seconds — speak clearly now…";
+            // Marks the test as running so StopMicTest (also from the finally below) tears it down.
+            _testingMic = true;
             _app.Audio.MicLevelChanged += OnMicLevelChanged;
             _app.Audio.StartRecording();
             await Task.Delay(3200);
             var wav = _app.Audio.StopRecordingWav();
-            _app.Audio.MicLevelChanged -= OnMicLevelChanged;
             MicLevelBar.Value = 0;
 
             TranscribeTestResultText.Text = "Transcribing with Local Whisper…";
@@ -121,6 +126,8 @@ public sealed partial class MicrophoneSection : UserControl
         }
         finally
         {
+            _app.Audio.MicLevelChanged -= OnMicLevelChanged;
+            StopMicTest();
             TestTranscribeButton.IsEnabled = true;
         }
     }

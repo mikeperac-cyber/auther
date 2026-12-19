@@ -75,10 +75,15 @@ public sealed class LocalWhisperSttService : ILocalSttService
             SetStatus("Loading Whisper neural recognizer into RAM...");
             var prev = _factory;
             _factory = await Task.Run(() => WhisperFactory.FromPath(modelPath), ct);
-            prev?.Dispose();
             _loadedModelKey = modelKey;
             _isReady = true;
             SetStatus($"Local Whisper ({(useEnglishOnly ? "base.en" : "multilingual")}) ready · offline & fast");
+
+            // A transcription that took the gate before the swap may still be running on the previous
+            // factory: retire it only once no inference can be using it (this method never holds the
+            // inference gate itself, so the wait cannot deadlock).
+            if (prev is not null)
+                await DisposeAfterInferenceAsync(prev, ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -251,8 +256,21 @@ public sealed class LocalWhisperSttService : ILocalSttService
 
     public void Dispose()
     {
-        _factory?.Dispose();
+        // Never pull a factory out from under a running transcription; if the gate cannot be taken
+        // in time, the native memory simply stays until the process exits.
+        if (_inferGate.Wait(TimeSpan.FromSeconds(2)))
+        {
+            try { _factory?.Dispose(); }
+            finally { _inferGate.Release(); }
+        }
         _initGate.Dispose();
         _inferGate.Dispose();
+    }
+
+    private async Task DisposeAfterInferenceAsync(WhisperFactory factory, CancellationToken ct)
+    {
+        await _inferGate.WaitAsync(ct);
+        try { factory.Dispose(); }
+        finally { _inferGate.Release(); }
     }
 }

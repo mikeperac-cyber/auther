@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using Microsoft.UI.Windowing;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.UI;
@@ -25,9 +26,9 @@ namespace Auther.App.Windows;
 public sealed partial class DrawingOverlayWindow : Window
 {
     private readonly App _app;
-    private readonly List<DisplayInfo> _displays;
-    private readonly int _unionMinX;
-    private readonly int _unionMinY;
+    private List<DisplayInfo> _displays = new();
+    private int _unionMinX;
+    private int _unionMinY;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastTimeSec;
     private bool _hasContent;
@@ -39,15 +40,7 @@ public sealed partial class DrawingOverlayWindow : Window
         InitializeComponent();
 
         TransparentBackdrop.MakeBorderlessTransparent(this, clickThrough: true);
-        _displays = _app.Capture.GetDisplays().ToList();
-        if (_displays.Count == 0)
-            _displays.Add(_app.Capture.GetPrimaryDisplay());
-
-        _unionMinX = _displays.Min(d => d.OriginX);
-        _unionMinY = _displays.Min(d => d.OriginY);
-        var maxX = _displays.Max(d => d.OriginX + d.WidthPx);
-        var maxY = _displays.Max(d => d.OriginY + d.HeightPx);
-        AppWindow.MoveAndResize(new RectInt32(_unionMinX, _unionMinY, maxX - _unionMinX, maxY - _unionMinY));
+        LayoutForDisplays();
 
         _app.Overlay.FrameUpdated += (_, _) => DispatcherQueue.TryEnqueue(SyncVisibilityAndMarkDirty);
 
@@ -57,6 +50,30 @@ public sealed partial class DrawingOverlayWindow : Window
 
         AppWindow.Hide();
     }
+
+    /// <summary>Enumerates the current displays and spans the window over their union.</summary>
+    private void LayoutForDisplays()
+    {
+        _displays = _app.Capture.GetDisplays().ToList();
+        if (_displays.Count == 0)
+            _displays.Add(_app.Capture.GetPrimaryDisplay());
+
+        _unionMinX = _displays.Min(d => d.OriginX);
+        _unionMinY = _displays.Min(d => d.OriginY);
+        var maxX = _displays.Max(d => d.OriginX + d.WidthPx);
+        var maxY = _displays.Max(d => d.OriginY + d.HeightPx);
+        _displaySignature = SignatureOf(_displays);
+        AppWindow.MoveAndResize(new RectInt32(_unionMinX, _unionMinY, maxX - _unionMinX, maxY - _unionMinY));
+    }
+
+    // Marks carry the display they were drawn on, so the window must follow resolution and arrangement
+    // changes instead of keeping the layout it snapshotted at startup. This Windows App SDK has no
+    // DisplayArea.Changed event, so the topology is compared cheaply once a second while frames render.
+    private string _displaySignature = string.Empty;
+    private double _nextTopologyCheckSec;
+
+    private static string SignatureOf(IEnumerable<DisplayInfo> displays) =>
+        string.Join("|", displays.Select(d => $"{d.DeviceName}:{d.OriginX},{d.OriginY},{d.WidthPx}x{d.HeightPx}"));
 
     private DisplayInfo ResolveDisplay(string? displayName)
     {
@@ -87,13 +104,12 @@ public sealed partial class DrawingOverlayWindow : Window
         {
             InkCanvas.Children.Clear();
             CaptionPill.Visibility = Visibility.Collapsed;
-            AppWindow.Hide();
+            if (AppWindow.IsVisible) AppWindow.Hide();
             _app.Hotkeys.EscapeCaptureEnabled = false;
             return;
         }
 
         _app.Hotkeys.EscapeCaptureEnabled = true;
-        AppWindow.Show(false);
         if (!string.IsNullOrWhiteSpace(caption))
         {
             UpdateCaptionText(caption);
@@ -103,7 +119,14 @@ public sealed partial class DrawingOverlayWindow : Window
         {
             CaptionPill.Visibility = Visibility.Collapsed;
         }
-        RenderMarks();
+
+        // Pixels are painted once per frame in OnRenderFrame, not here as well; only a window that is
+        // currently hidden is painted before it is shown, so it never flashes up blank.
+        if (!AppWindow.IsVisible)
+        {
+            RenderMarks();
+            AppWindow.Show(false);
+        }
         _needsRender = marks.Any(m => m.Progress < 1.0) || flash is not null;
     }
 
@@ -144,6 +167,16 @@ public sealed partial class DrawingOverlayWindow : Window
         var nowSec = _clock.Elapsed.TotalSeconds;
         var dt = Math.Clamp(nowSec - _lastTimeSec, 0.001, 0.05);
         _lastTimeSec = nowSec;
+
+        if (nowSec >= _nextTopologyCheckSec)
+        {
+            _nextTopologyCheckSec = nowSec + 1.0;
+            if (SignatureOf(_app.Capture.GetDisplays()) != _displaySignature)
+            {
+                LayoutForDisplays();
+                _needsRender = true;
+            }
+        }
 
         if (!_hasContent || !_needsRender) return;
 

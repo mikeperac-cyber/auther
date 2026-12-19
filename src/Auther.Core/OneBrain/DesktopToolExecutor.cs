@@ -30,6 +30,8 @@ public sealed class DesktopToolExecutor
     public Func<string, string, string, bool, Task>? NotepadCommand { get; set; }
     /// <summary>Display the model observed this turn; coordinate actions target it even if the cursor has since moved.</summary>
     public DisplayInfo? TurnDisplay { get; set; }
+    /// <summary>Directories create_files_or_code may write to without prior approval (defaults to Auther's job workspaces).</summary>
+    public IReadOnlyList<string> AllowedWriteRoots { get; set; } = [SafetyPath.DefaultJobsRoot];
     public event EventHandler<Scene3D>? Scene3DRequested;
     public event EventHandler<SpawnAgentRequestInfo>? SpawnAgentRequested;
     public event EventHandler<(NormalizedPoint Target, string Label, DisplayInfo Display)>? CursorActionRequested;
@@ -111,7 +113,7 @@ public sealed class DesktopToolExecutor
             CanonicalTools.SwitchScreenOrWindow => ExecuteSwitchWindow(request),
             CanonicalTools.ManageNotepad => await ExecuteNotepadAsync(request),
             CanonicalTools.GoogleSearch => ExecuteGoogleSearch(request),
-            CanonicalTools.CreateFilesOrCode => ExecuteCreateFiles(request),
+            CanonicalTools.CreateFilesOrCode => ExecuteCreateFiles(request, preApproved),
             CanonicalTools.CreateWindowsShortcut => ExecuteCreateShortcut(request),
             CanonicalTools.Show3DExplainer => ExecuteShow3D(request),
             CanonicalTools.SpawnAgent => ExecuteSpawnAgent(request, jobId),
@@ -141,7 +143,9 @@ public sealed class DesktopToolExecutor
         {
             try
             {
-                using var doc = JsonDocument.Parse(req.ArgumentsJson);
+                // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
                 if (doc.RootElement.TryGetProperty("query", out var q)) query = q.GetString();
             }
             catch { }
@@ -191,7 +195,9 @@ public sealed class DesktopToolExecutor
 
     private async Task<ToolExecutionResult> ExecuteDrawAsync(ToolCallRequest req, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         string? caption = doc.RootElement.TryGetProperty("caption", out var cap) ? cap.GetString() : null;
         var boardTitle = doc.RootElement.TryGetProperty("board_title", out var bt) ? bt.GetString() ?? "Board" : "Board";
         var drewOnBoard = false;
@@ -382,7 +388,9 @@ public sealed class DesktopToolExecutor
 
     private async Task<ToolExecutionResult> ExecuteClickAsync(ToolCallRequest req, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var root = doc.RootElement;
         var button = root.TryGetProperty("button", out var b) ? b.GetString() ?? "left" : "left";
 
@@ -460,7 +468,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteTypeOrHotkey(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var hasText = doc.RootElement.TryGetProperty("text", out var t) && !string.IsNullOrEmpty(t.GetString());
         var hasKeys = doc.RootElement.TryGetProperty("keys", out var k) &&
             k.ValueKind == JsonValueKind.Array && k.EnumerateArray().Any(e => !string.IsNullOrEmpty(e.GetString()));
@@ -495,7 +505,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteDrag(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var root = doc.RootElement;
         if (!TryReadFiniteCoordinate(root, "from_x", out var fx) || !TryReadFiniteCoordinate(root, "from_y", out var fy) ||
             !TryReadFiniteCoordinate(root, "to_x", out var tx) || !TryReadFiniteCoordinate(root, "to_y", out var ty))
@@ -513,7 +525,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteOpenApp(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var app = doc.RootElement.TryGetProperty("app_name", out var a) ? a.GetString() ?? string.Empty : string.Empty;
         var ok = _input.OpenOrFocusApp(app);
         return new ToolExecutionResult(req.CallId, req.ToolName, ok,
@@ -522,7 +536,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteSwitchWindow(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var mode = doc.RootElement.TryGetProperty("mode", out var m) ? m.GetString() ?? string.Empty : string.Empty;
         var target = doc.RootElement.TryGetProperty("target", out var t) ? t.GetString() : null;
         var ok = _input.SwitchWindow(mode, target);
@@ -531,7 +547,9 @@ public sealed class DesktopToolExecutor
 
     private async Task<ToolExecutionResult> ExecuteNotepadAsync(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var action = doc.RootElement.TryGetProperty("action", out var a) ? a.GetString() ?? "open" : "open";
         // Empty title = keep the note's current title.
         var title = doc.RootElement.TryGetProperty("title", out var t) ? t.GetString() ?? string.Empty : string.Empty;
@@ -558,7 +576,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteGoogleSearch(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var query = doc.RootElement.TryGetProperty("query", out var q) ? q.GetString() ?? string.Empty : string.Empty;
         var wantsChrome = !doc.RootElement.TryGetProperty("open_in_chrome", out var oc)
             || oc.ValueKind != JsonValueKind.False;
@@ -620,7 +640,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteGuideTask(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var root = doc.RootElement;
         var goal = root.TryGetProperty("goal", out var g) ? g.GetString() ?? string.Empty : string.Empty;
         var step = ParseGuideStep(root.TryGetProperty("first_step", out var fs) ? fs : default);
@@ -662,7 +684,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteReportGuideStep(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var root = doc.RootElement;
         var statusStr = root.TryGetProperty("status", out var s) ? s.GetString() ?? "not_yet" : "not_yet";
         var status = statusStr.ToLowerInvariant() switch
@@ -704,9 +728,11 @@ public sealed class DesktopToolExecutor
         return new GuideStep(instruction.Trim(), target, label);
     }
 
-    private ToolExecutionResult ExecuteCreateFiles(ToolCallRequest req)
+    private ToolExecutionResult ExecuteCreateFiles(ToolCallRequest req, bool preApproved)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var dir = doc.RootElement.TryGetProperty("project_dir", out var d) ? d.GetString() ?? string.Empty : string.Empty;
         if (string.IsNullOrWhiteSpace(dir))
             return new ToolExecutionResult(req.CallId, req.ToolName, false, "create_files_or_code requires a non-empty project_dir.");
@@ -714,6 +740,15 @@ public sealed class DesktopToolExecutor
         string rootFull;
         try { rootFull = Path.GetFullPath(dir); }
         catch (Exception ex) { return new ToolExecutionResult(req.CallId, req.ToolName, false, $"Invalid project_dir: {ex.Message}"); }
+
+        // Defence in depth behind SafetyPolicyEngine: an unapproved write must stay inside the allowed
+        // roots (Auther's job workspaces). Screen text is untrusted input, so a prompt injection must
+        // not be able to drop files anywhere on disk.
+        if (!preApproved && !SafetyPath.IsInsideAnyRoot(rootFull, AllowedWriteRoots))
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false,
+                $"Refused to write to '{rootFull}': it is outside Auther's job workspaces and the user has not approved this write.");
+        }
         Directory.CreateDirectory(rootFull);
 
         // Validate every path before writing anything so a bad entry can't leave a partial write.
@@ -745,7 +780,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteCreateShortcut(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var name = doc.RootElement.TryGetProperty("name", out var n) ? n.GetString() ?? "AutherShortcut" : "AutherShortcut";
         name = Path.GetFileName(name.Trim());
         if (string.IsNullOrWhiteSpace(name)) name = "AutherShortcut";
@@ -769,14 +806,23 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteShow3D(ToolCallRequest req)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         Scene3D scene;
-        if (doc.RootElement.TryGetProperty("parts", out _))
-            scene = DynamicSceneLoader.ParseFromJson(req.ArgumentsJson);
-        else
+        try
         {
-            var preset = doc.RootElement.TryGetProperty("preset", out var p) ? p.GetString() ?? "turbofan_engine" : "turbofan_engine";
-            scene = DynamicSceneLoader.LoadPreset(preset);
+            if (doc.RootElement.TryGetProperty("parts", out _))
+                scene = DynamicSceneLoader.ParseFromJson(req.ArgumentsJson);
+            else
+            {
+                var preset = doc.RootElement.TryGetProperty("preset", out var p) ? p.GetString() ?? "turbofan_engine" : "turbofan_engine";
+                scene = DynamicSceneLoader.LoadPreset(preset);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecutionResult(req.CallId, req.ToolName, false, $"Invalid 3D scene definition: {ex.Message}");
         }
         _studio3D.LoadScene(scene);
         Scene3DRequested?.Invoke(this, scene);
@@ -785,7 +831,9 @@ public sealed class DesktopToolExecutor
 
     private ToolExecutionResult ExecuteSpawnAgent(ToolCallRequest req, string? jobId)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var goal = doc.RootElement.TryGetProperty("goal", out var g) ? g.GetString() ?? req.ArgumentsJson : req.ArgumentsJson;
         SpawnAgentRequested?.Invoke(this, new SpawnAgentRequestInfo(goal, jobId));
         return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Spawned background agent for: {goal}");
@@ -793,7 +841,9 @@ public sealed class DesktopToolExecutor
 
     private async Task<ToolExecutionResult> ExecuteMcpAsync(ToolCallRequest req, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var serverId = doc.RootElement.TryGetProperty("server_id", out var s) ? s.GetString() ?? string.Empty : string.Empty;
         var toolName = doc.RootElement.TryGetProperty("tool_name", out var t) ? t.GetString() ?? string.Empty : string.Empty;
         var args = doc.RootElement.TryGetProperty("arguments", out var a) ? a.GetRawText() : "{}";
@@ -803,7 +853,9 @@ public sealed class DesktopToolExecutor
 
     private async Task<ToolExecutionResult> ExecuteBrowserAsync(ToolCallRequest req, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(req.ArgumentsJson);
+        // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
         var op = doc.RootElement.TryGetProperty("operation", out var o) ? o.GetString() ?? "snapshot" : "snapshot";
         var payload = doc.RootElement.TryGetProperty("payload", out var p) ? p.GetRawText() : req.ArgumentsJson;
         var output = await _browser.ExecuteAsync(op, payload, ct);
@@ -830,7 +882,9 @@ public sealed class DesktopToolExecutor
     {
         try
         {
-            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
             if (doc.RootElement.TryGetProperty("steps", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
                 var steps = arr.EnumerateArray()
@@ -854,7 +908,9 @@ public sealed class DesktopToolExecutor
     {
         try
         {
-            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
             var x = ReadDouble(doc.RootElement, "x");
             var y = ReadDouble(doc.RootElement, "y");
             if (x == 0 && y == 0 && !doc.RootElement.TryGetProperty("x", out _))
@@ -875,7 +931,9 @@ public sealed class DesktopToolExecutor
     {
         try
         {
-            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
             var root = doc.RootElement;
             var direction = root.TryGetProperty("direction", out var d) ? d.GetString() ?? "down" : "down";
             if (direction is not ("up" or "down"))
@@ -889,7 +947,10 @@ public sealed class DesktopToolExecutor
                 hoverAt = UiaSnapper.SnapPoint(raw, _uia.GetInteractiveControls(display)).Point;
             }
             _input.Scroll(display, hoverAt, direction, notches);
-            CursorActionRequested?.Invoke(this, (hoverAt ?? new NormalizedPoint(500, 500), $"Scrolled {direction}", display));
+            // Only move the companion cursor when a hover point was actually used; otherwise the scroll
+            // happened at the user's cursor and flying to the centre would be misleading.
+            if (hoverAt is { } hoverPoint)
+                CursorActionRequested?.Invoke(this, (hoverPoint, $"Scrolled {direction}", display));
             return new ToolExecutionResult(req.CallId, req.ToolName, true, $"Scrolled {direction} {notches} notch(es). {PostActionState()}");
         }
         catch (Exception ex)
@@ -903,7 +964,9 @@ public sealed class DesktopToolExecutor
         var ms = 500;
         try
         {
-            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson);
+            // Empty or malformed arguments (common with local models) become a failed result instead of an exception.
+        using var doc = TryParseArgs(req, out var argError);
+        if (doc is null) return argError!;
             ms = (int)Math.Clamp(ReadDouble(doc.RootElement, "ms", 500), 50, 10000);
         }
         catch { }
@@ -927,6 +990,32 @@ public sealed class DesktopToolExecutor
 
     private static double ReadDouble(JsonElement el, string prop, double fallback = 0) =>
         el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : fallback;
+
+    /// <summary>Parses a tool's arguments: empty arguments count as an empty object and malformed JSON yields a failed result instead of an exception.</summary>
+    private static JsonDocument? TryParseArgs(ToolCallRequest req, out ToolExecutionResult? error)
+    {
+        error = null;
+        var json = string.IsNullOrWhiteSpace(req.ArgumentsJson) ? "{}" : req.ArgumentsJson;
+        try
+        {
+            var doc = JsonDocument.Parse(json);
+            // Handlers read properties from the root, so a bare null/array/number is as unusable as malformed JSON.
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                doc.Dispose();
+                error = new ToolExecutionResult(req.CallId, req.ToolName, false,
+                    $"Invalid arguments for '{req.ToolName}': expected a JSON object.");
+                return null;
+            }
+            return doc;
+        }
+        catch (JsonException ex)
+        {
+            error = new ToolExecutionResult(req.CallId, req.ToolName, false,
+                $"Invalid arguments for '{req.ToolName}': malformed JSON ({ex.Message}). Retry with a valid JSON object.");
+            return null;
+        }
+    }
 
     private static bool TryReadFiniteCoordinate(JsonElement el, string prop, out double value)
     {
